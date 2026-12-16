@@ -4,9 +4,9 @@ import (
 	"encoding/xml"
 	"fmt"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/hashi-yu/git-strata/internal/model"
 )
@@ -43,20 +43,6 @@ func shorten(s string, limit int) string {
 	return s
 }
 
-type point struct{ x, y float64 }
-
-func curve(start string, points []point) string {
-	var b strings.Builder
-	prev := points[0]
-	fmt.Fprintf(&b, "%s%.1f %.1f", start, prev.x, prev.y)
-	for _, p := range points[1:] {
-		mid := (prev.x + p.x) / 2
-		fmt.Fprintf(&b, " C%.1f %.1f %.1f %.1f %.1f %.1f", mid, prev.y, mid, p.y, p.x, p.y)
-		prev = p
-	}
-	return b.String()
-}
-
 func (t theme) header(p model.ChartPlan, w int) string {
 	a := p.Telemetry
 	if p.Diorama == model.DioramaMinimal {
@@ -68,6 +54,77 @@ func (t theme) header(p model.ChartPlan, w int) string {
 <text x="101" y="33" font-size="8.6" fill="%s">%s commits/%dd · %s</text></g>`, w-228, t.panelBg, t.accent, t.accent, p.Classification, t.muted, number(a.RecentCommits), p.WindowDays, escape(a.HeadSHA))
 }
 
+// scope prefixes ids so different charts can share one HTML page.
+func scope(p model.ChartPlan) string {
+	return fmt.Sprintf("gs-%s-%s-%s-", p.Theme, string(p.Scale)[:4], string(p.Diorama)[:1])
+}
+
+// newScene lays out the Strata, lets Landmarks deform them, then draws the
+// Landmarks against the deformed ground.
+func newScene(p model.ChartPlan, plot box, relief float64) *scene {
+	n := len(p.Columns)
+	ground := &section{left: plot.x0, top: plot.y0, right: plot.x1, bottom: plot.y1, step: (plot.x1 - plot.x0) / float64(max(1, n))}
+	ground.knots = make([]float64, n+2)
+	ground.rest = make([][]float64, len(p.Buckets)+1)
+	for k := range ground.rest {
+		ground.rest[k] = make([]float64, n+2)
+	}
+	peak := 1
+	for _, c := range p.Columns {
+		peak = max(peak, c.TotalLines)
+	}
+	for i, c := range p.Columns {
+		x := float64(i)
+		wave := math.Sin(x*1.25+.5)*.038 + math.Cos(x*.72)*.024
+		fraction := .90 + wave
+		if p.Scale == model.ScaleElevation {
+			fraction = min(.98, .24+.70*math.Sqrt(float64(c.TotalLines)/float64(peak))+.75*wave)
+		}
+		ground.knots[i+1] = ground.left + (x+.5)*ground.step
+		lines := 0
+		for k, v := range c.Values {
+			lines += v
+			ground.rest[k+1][i+1] = fraction * relief * float64(lines) / float64(c.TotalLines)
+		}
+	}
+	ground.knots[0], ground.knots[n+1] = ground.left, ground.right
+	for _, row := range ground.rest {
+		row[0], row[n+1] = row[1], row[n]
+	}
+	t := themes[p.Theme]
+	s := &scene{section: ground, theme: t, ink: t.tones(), cal: active, id: scope(p)}
+	s.deform(p)
+	for _, l := range p.Landmarks {
+		s.landmark(l, p)
+	}
+	return s
+}
+
+// labelSpot finds the thickest place on a Stratum where text fits without
+// touching a Landmark, trying Column centers before their flanks.
+func (s *scene) labelSpot(k int, text string) (x, y, best float64) {
+	half := float64(utf8.RuneCountInString(text))*3 + 4
+	for _, center := range s.knots[1 : len(s.knots)-1] {
+		for _, dx := range [...]float64{0, .24, -.24, .34, -.34} {
+			cx := center + dx*s.step
+			if cx-half < s.left || cx+half > s.right {
+				continue
+			}
+			top, floor := s.top, s.bottom
+			for _, at := range [...]float64{-1, -.5, 0, .5, 1} {
+				top = max(top, s.at(k+1, cx+at*half))
+				floor = min(floor, s.at(k, cx+at*half))
+			}
+			mid := (top + floor) / 2
+			room := (floor - top) * (1 - math.Abs(dx)/2)
+			if floor-top >= 17 && room > best && s.clear(cx-half, mid-7, cx+half, mid+7) {
+				best, x, y = room, cx, mid+3.5
+			}
+		}
+	}
+	return
+}
+
 func Render(p model.ChartPlan) string {
 	t := themes[p.Theme]
 	play := p.Diorama == model.DioramaPlayful
@@ -76,9 +133,9 @@ func Render(p model.ChartPlan) string {
 	if p.Theme == model.ThemeAtlas {
 		left, radius = 84, 0
 	}
-	height, sky := 310, 16
+	height, headroom := 310, 16
 	if play {
-		height, sky = 344, 62
+		height, headroom = 344, 62
 	}
 	bottom := 84 + height
 	pw := w - left - 26
@@ -96,7 +153,11 @@ func Render(p model.ChartPlan) string {
 	}
 	title := p.Title + " — Code Strata"
 	write(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%.0f" role="img" aria-label="%s" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">`, w, h, p.Width, float64(h)*float64(p.Width)/float64(w), escape(title))
-	b.WriteString(t.defs())
+	id := scope(p)
+	b.WriteString(t.defs(id))
+	if play {
+		b.WriteString(t.volcanoDefs(id))
+	}
 	write(`<rect width="%d" height="%d" rx="12" fill="%s" stroke="%s"/><text x="%d" y="34" font-family="system-ui,sans-serif" font-size="20" font-weight="750" fill="%s">%s</text>`, w, h, t.bg, t.border, left, t.text, escape(shorten(p.Title, (w-left-410)/14)+" — Code Strata"))
 	a := p.Telemetry
 	summary := fmt.Sprintf("%s surviving lines across %s files", number(p.TotalLines), number(a.ScannedFiles))
@@ -106,109 +167,73 @@ func Render(p model.ChartPlan) string {
 	label(float64(left), 54, 11, "start", t.muted, fmt.Sprintf("%s · %s commits · %s → %s", summary, number(a.CommitCount), p.Earliest.Format("2006-01-02"), p.Latest.Format("2006-01-02")))
 	b.WriteString(t.header(p, w))
 	plot := fmt.Sprintf(`<rect x="%d" y="84" width="%d" height="%d" rx="%d"`, left, pw, height, radius)
-	write(`<clipPath id="gs-plot">%s/></clipPath>%s fill="url(#gs-sky)"/><g clip-path="url(#gs-plot)">`, plot, plot)
-	n := len(p.Columns)
-	step := float64(pw) / float64(max(1, n))
-	peak := 1
-	for _, c := range p.Columns {
-		peak = max(peak, c.TotalLines)
-	}
-	base := make([]point, n+2)
-	heights := make([]float64, n)
-	for i, c := range p.Columns {
-		x := float64(i)
-		wave := math.Sin(x*1.25+.5)*.038 + math.Cos(x*.72)*.024
-		fraction := .90 + wave
-		if p.Scale == model.ScaleElevation {
-			fraction = min(.98, .24+.70*math.Sqrt(float64(c.TotalLines)/float64(peak))+.75*wave)
-		}
-		heights[i] = fraction * float64(height-sky)
-		base[i+1] = point{float64(left) + (x+.5)*step, float64(bottom)}
-	}
-	base[0] = point{float64(left), float64(bottom)}
-	base[n+1] = point{float64(w - 26), float64(bottom)}
-	cumulative := make([]int, n)
-	var legend strings.Builder
-	for k, bucket := range p.Buckets {
-		top := slices.Clone(base)
-		best, thick := 0, 0.
-		for i, c := range p.Columns {
-			cumulative[i] += c.Values[k]
-			fraction := float64(cumulative[i]) / float64(c.TotalLines)
-			y := float64(bottom) - heights[i]*fraction
-			top[i+1].y = y
-			if d := base[i+1].y - y; d > thick {
-				best, thick = i+1, d
-			}
-		}
-		top[0].y = top[1].y
-		top[n+1].y = top[n].y
-		slices.Reverse(base)
-		path := curve("M", top) + curve("L", base) + "Z"
-		slices.Reverse(base)
-		texture, tag := "sandstone", ""
+	write(`<clipPath id="%splot">%s/></clipPath>%s fill="url(#%ssky)"/><g clip-path="url(#%splot)">`, id, plot, plot, id, id)
+	s := newScene(p, box{float64(left), 84, float64(w - 26), float64(bottom)}, float64(height-headroom))
+	b.WriteString(s.layers[sky].String())
+	// Youngest first: each Stratum fills down to the floor and the next older
+	// one covers it, so shared bedding planes leave no seams.
+	for k := len(p.Buckets) - 1; k >= 0; k-- {
+		texture := "sandstone"
 		if k == 0 {
 			texture = "bedrock"
-			tag = " · bedrock"
 		} else if k%3 == 1 {
 			texture = "shale"
 		}
-		if k > 0 && k == len(p.Buckets)-1 {
+		color, _ := t.colors(k, len(p.Buckets))
+		path := fmt.Sprintf("M%.1f %.1fL%sH%.1fV%.1fH%.1fZ", s.left-4, s.at(k+1, s.left), s.trace(k + 1)[1:], s.right+4, s.bottom+4, s.left-4)
+		write(`<g class="stratum-band" data-lines="%d"><path d="%s" fill="%s" stroke="%s" stroke-opacity="%g"/><path d="%s" fill="url(#%s%s)"/></g>`, p.Buckets[k].Lines, path, color, t.contour, t.contourOpacity, path, id, texture)
+	}
+	for _, x := range s.knots[1 : len(s.knots)-1] {
+		if s.clear(x-1, s.bottom-8, x+1, s.bottom) {
+			write(`<path d="M%.1f %.1fV%d" stroke="%s" opacity=".15" stroke-dasharray="3 4"/>`, x, s.ground(x), bottom, t.contour)
+		}
+	}
+	for _, l := range []layer{edifice, underground, surface} {
+		b.WriteString(s.layers[l].String())
+	}
+	write(`<path class="groundline" d="%s" fill="none" stroke="%s" stroke-width="%g" opacity=".92" stroke-linejoin="round"/>`, s.trace(len(p.Buckets)), t.groundline, t.groundWidth)
+	b.WriteString(s.layers[crater].String())
+	var legend strings.Builder
+	for k, bucket := range p.Buckets {
+		tag, text := "", bucket.Label
+		if k == 0 {
+			tag, text = " · bedrock", "BEDROCK · "+text
+		} else if k == len(p.Buckets)-1 {
 			tag = " · surface"
 		}
 		color, ink := t.colors(k, len(p.Buckets))
-		write(`<g class="stratum-band" data-lines="%d"><path d="%s" fill="%s" stroke="%s" stroke-opacity="%g"/><path d="%s" fill="url(#gs-%s)"/></g>`, bucket.Lines, path, color, t.contour, t.contourOpacity, path, texture)
-		if thick >= 24 {
-			text := bucket.Label
-			if k == 0 {
-				text = "BEDROCK · " + text
-			}
-			if float64(len(text)*6) > step {
-				text = bucket.Label
-				if k == 0 {
-					text = "BEDROCK"
-				}
-			}
-			label(top[best].x, (top[best].y+base[best].y)/2+4, 10, "middle", ink, text)
+		x, y, room := s.labelSpot(k, text)
+		if cx, cy, better := s.labelSpot(k, strings.Split(text, " · ")[0]); better > 1.5*room {
+			text, x, y, room = strings.Split(text, " · ")[0], cx, cy, better
 		}
-		base = top
-		x, y := left+(k%perRow)*pw/perRow, bottom+58+(k/perRow)*30
-		fmt.Fprintf(&legend, `<rect x="%d" y="%d" width="12" height="12" rx="2" fill="%s"/><text x="%d" y="%d" font-size="10.5" font-weight="600" fill="%s">%s</text><text x="%d" y="%d" font-size="9" fill="%s">%s (%.1f%%)</text>`, x, y, color, x+17, y+10, t.text, escape(bucket.Label+tag), x+17, y+21, t.muted, number(bucket.Lines), 100*float64(bucket.Lines)/float64(p.TotalLines))
+		if room > 0 {
+			label(x, y, 10, "middle", ink, text)
+		}
+		lx, ly := left+(k%perRow)*pw/perRow, bottom+58+(k/perRow)*30
+		fmt.Fprintf(&legend, `<rect x="%d" y="%d" width="12" height="12" rx="2" fill="%s"/><text x="%d" y="%d" font-size="10.5" font-weight="600" fill="%s">%s</text><text x="%d" y="%d" font-size="9" fill="%s">%s (%.1f%%)</text>`, lx, ly, color, lx+17, ly+10, t.text, escape(bucket.Label+tag), lx+17, ly+21, t.muted, number(bucket.Lines), 100*float64(bucket.Lines)/float64(p.TotalLines))
 	}
-	for _, q := range base[1 : n+1] {
-		write(`<path d="M%.1f %.1f V%d" stroke="%s" opacity=".15" stroke-dasharray="3 4"/>`, q.x, q.y, bottom, t.contour)
-	}
-	stroke, weight := t.accent, 1.7
-	if p.Theme == model.ThemeEarth {
-		stroke, weight = "#566E3D", 2.6
-	}
-	write(`<path d="%s" fill="none" stroke="%s" stroke-width="%g" opacity=".88"/>`, curve("M", base), stroke, weight)
 	if play {
-		for _, l := range p.Landmarks {
-			q := base[l.Column+1]
-			b.WriteString(t.landmark(l, q.x, q.y, float64(bottom), p.Columns[l.Column].ChurnIntensity))
-		}
 		write(`<g transform="translate(%d 94)"><rect width="354" height="22" rx="11" fill="%s" fill-opacity=".82" stroke="%s"/><text x="177" y="14.5" text-anchor="middle" font-size="9" fill="%s">Volcano = %dd churn · Fault = high fix%% · Fossils = oldest</text></g>`, w-390, t.bg, t.border, t.muted, p.WindowDays)
 	}
 	write(`</g>%s fill="none" stroke="%s"/>`, plot, t.border)
 	for i, c := range p.Columns {
-		x := base[i+1].x
+		x := s.knots[i+1]
 		write(`<g data-col="%s"><title>%s · %d lines · %d commits · %d fixes</title>`, escape(c.Name), escape(c.Name), c.TotalLines, c.RecentCommits, c.RecentFixes)
-		label(x, float64(bottom+18), 11, "middle", t.text, shorten(c.Name, int(step/7)))
+		label(x, float64(bottom+18), 11, "middle", t.text, shorten(c.Name, int(s.step/7)))
 		label(x, float64(bottom+33), 9.5, "middle", t.muted, number(c.TotalLines)+" ln")
 		b.WriteString("</g>")
 	}
 	axis := float64(left - 16)
-	write(`<path d="M%d %d V%d M%d %d H%d" stroke="%s"/>`, left-10, 84+sky, bottom-4, left, bottom+50, w-26, t.border)
-	label(axis, float64(90+sky), 9.5, "end", t.muted, "NEW")
-	label(axis, float64(102+sky), 8.5, "end", t.muted, p.Latest.Format("2006-01"))
+	write(`<path d="M%d %d V%d M%d %d H%d" stroke="%s"/>`, left-10, 84+headroom, bottom-4, left, bottom+50, w-26, t.border)
+	label(axis, float64(90+headroom), 9.5, "end", t.muted, "NEW")
+	label(axis, float64(102+headroom), 8.5, "end", t.muted, p.Latest.Format("2006-01"))
 	label(axis, float64(bottom-14), 9.5, "end", t.accent, "OLD")
 	label(axis, float64(bottom-2), 8.5, "end", t.muted, p.Earliest.Format("2006-01"))
 	scale := "√LOC"
 	if p.Scale == model.ScaleStratigraphic {
 		scale = "100%"
 	}
-	label(axis, float64(84+sky+bottom)/2, 8.5, "end", t.muted, scale)
+	label(axis, float64(84+headroom+bottom)/2, 8.5, "end", t.muted, scale)
 	b.WriteString(legend.String())
 	b.WriteString("</svg>")
 	return b.String()
