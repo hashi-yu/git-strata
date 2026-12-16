@@ -1,3 +1,4 @@
 /git-strata
 *.svg
+!docs/examples/*.svg
 .DS_Store

@@ -1,19 +1,34 @@
 # git-strata
 
-Generate a geological cross-section SVG from surviving Git line ages (`git blame`) and recent repository activity (`git log`). Zero external dependencies; requires Go and `git`.
+Your codebase has a geology. `git-strata` reads surviving line ages from `git blame` and recent commit activity from `git log`, then renders a geological cross-section SVG for your README. Zero external dependencies; requires Go and `git`.
 
-## Build and run
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/examples/orca-obsidian.svg">
+  <img alt="Code strata of stablyai/orca" src="./docs/examples/orca-earth.svg">
+</picture>
+
+*Example generated from `stablyai/orca` (47.3k eligible files, 33.5k commits, 2,000-file deterministic stratified sample in ~25 seconds).*
+
+## Install
+
+```sh
+go install github.com/hashi-yu/git-strata/cmd/git-strata@latest
+```
+
+Or build from source:
 
 ```sh
 go build ./cmd/git-strata
 ./git-strata > strata.svg
 ```
 
-Generate light and dark themes for a GitHub README:
+## Usage
+
+Generate matching light and dark SVGs for a GitHub README:
 
 ```sh
-./git-strata --theme earth --output strata-light.svg
-./git-strata --theme obsidian --output strata-dark.svg
+git-strata --theme earth --output strata-light.svg
+git-strata --theme obsidian --output strata-dark.svg
 ```
 
 Embed both in Markdown with `<picture>`:
@@ -48,8 +63,12 @@ Embed both in Markdown with `<picture>`:
 
 ## How large repositories stay fast
 
-Repositories up to `--max-files` eligible files (default `2000`) run an exact scan across every file. Larger repositories switch to deterministic stratified sampling by path hash, scaling each module by its byte ratio and noting the sample count in the SVG subtitle. Pass `--exact` to scan every eligible file.
+Repositories up to `--max-files` eligible files (default `2000`) run an exact scan across every file. Larger repositories switch to deterministic stratified sampling by path hash, scaling each module by its byte ratio and noting the sample count in the SVG subtitle. Repeated runs on the same commit produce byte-identical SVGs. Pass `--exact` to scan every eligible file.
 
 ## Terminology
 
 See [GLOSSARY.md](GLOSSARY.md) for the canonical terms used for strata, Landmarks, display modes, and scan modes.
+
+## License
+
+[MIT](LICENSE)
