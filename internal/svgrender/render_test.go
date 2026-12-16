@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hashimoto/git-strata/internal/geology"
-	"github.com/hashimoto/git-strata/internal/model"
+	"github.com/hashi-yu/git-strata/internal/geology"
+	"github.com/hashi-yu/git-strata/internal/model"
 )
 
 func TestRender(t *testing.T) {

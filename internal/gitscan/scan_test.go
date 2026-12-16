@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hashimoto/git-strata/internal/model"
+	"github.com/hashi-yu/git-strata/internal/model"
 )
 
 func TestScan(t *testing.T) {

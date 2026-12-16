@@ -3,7 +3,7 @@ package svgrender
 import (
 	"fmt"
 
-	"github.com/hashimoto/git-strata/internal/model"
+	"github.com/hashi-yu/git-strata/internal/model"
 )
 
 func (t theme) landmark(l model.Landmark, x, y, bottom, intensity float64) string {

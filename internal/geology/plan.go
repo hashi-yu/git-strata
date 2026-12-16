@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hashimoto/git-strata/internal/model"
+	"github.com/hashi-yu/git-strata/internal/model"
 )
 
 func key(day time.Time, mode model.BucketMode) string {

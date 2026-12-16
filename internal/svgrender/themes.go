@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/hashimoto/git-strata/internal/model"
+	"github.com/hashi-yu/git-strata/internal/model"
 )
 
 type theme struct {

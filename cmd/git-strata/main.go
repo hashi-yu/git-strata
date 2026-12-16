@@ -8,10 +8,10 @@ import (
 	"os"
 	"os/signal"
 
-	"github.com/hashimoto/git-strata/internal/geology"
-	"github.com/hashimoto/git-strata/internal/gitscan"
-	"github.com/hashimoto/git-strata/internal/model"
-	"github.com/hashimoto/git-strata/internal/svgrender"
+	"github.com/hashi-yu/git-strata/internal/geology"
+	"github.com/hashi-yu/git-strata/internal/gitscan"
+	"github.com/hashi-yu/git-strata/internal/model"
+	"github.com/hashi-yu/git-strata/internal/svgrender"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
