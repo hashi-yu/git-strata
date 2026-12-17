@@ -15,7 +15,7 @@ Commands:
   capture  --run-id <id> [--variants <csv>]  Open rendered SVGs in an isolated Orca browser tab and screenshot PNGs
   cleanup  --run-id <id>                     Remove scratch build/fixture and close run browser tab (keeps evidence)
 
-Default variants: earth,obsidian,atlas,stratigraphic,minimal
+Default variants: earth,obsidian,atlas,minimal
 EOF
 }
 
@@ -239,18 +239,17 @@ cmd_doctor() {
 
 variant_flags() {
   case "$1" in
-    earth)         echo "--theme earth --scale elevation" ;;
-    obsidian)      echo "--theme obsidian --scale elevation" ;;
-    atlas)         echo "--theme atlas --scale elevation" ;;
-    stratigraphic) echo "--theme earth --scale stratigraphic" ;;
-    minimal)       echo "--theme earth --scale elevation --no-landmarks" ;;
-    *) echo "ERROR: unknown variant '$1' (expected earth,obsidian,atlas,stratigraphic,minimal)" >&2; return 2 ;;
+    earth)    echo "--theme earth --as-of 2026-12-17" ;;
+    obsidian) echo "--theme obsidian --as-of 2026-12-17" ;;
+    atlas)    echo "--theme atlas --as-of 2026-12-17" ;;
+    minimal)  echo "--theme earth --no-landmarks --as-of 2026-12-17" ;;
+    *) echo "ERROR: unknown variant '$1' (expected earth,obsidian,atlas,minimal)" >&2; return 2 ;;
   esac
 }
 
 cmd_render() {
   local run_id=""
-  local variants_csv="earth,obsidian,atlas,stratigraphic,minimal"
+  local variants_csv="earth,obsidian,atlas,minimal"
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --run-id) run_id="$2"; shift 2 ;;
@@ -320,7 +319,7 @@ PY
 
 cmd_capture() {
   local run_id=""
-  local variants_csv="earth,obsidian,atlas,stratigraphic,minimal"
+  local variants_csv="earth,obsidian,atlas,minimal"
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --run-id) run_id="$2"; shift 2 ;;

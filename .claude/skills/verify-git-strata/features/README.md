@@ -34,7 +34,7 @@ Each feature file starts with an H1 title and one summary paragraph, followed by
 
 ## Features
 
-- [Theme gallery](./theme-gallery.md) covers `earth`, `obsidian`, and `atlas` SVG rendering, typography, contrast, and README light/dark readability.
-- [Scale and order](./scale-and-order.md) covers `elevation` (`√LOC`) vs `stratigraphic` (`100%`) height modes and `size`/`oldest`/`name` column ordering.
-- [Landmarks and diorama](./landmarks-diorama.md) covers all 8 Landmarks, the classification stamp, sky legend, and `--no-landmarks` minimal mode.
+- [Theme gallery](./theme-gallery.md) covers `earth`, `obsidian`, and `atlas` 3D SVG rendering, typography, contrast, and README light/dark readability.
+- [Biomes and reference date](./biomes-and-as-of.md) covers the 5 Biomes, the universal 6-era age legend, young-repo Ribbons, and `--as-of` (`today`, `head`, `YYYY-MM-DD`).
+- [Landmarks and diorama](./landmarks-diorama.md) covers focal Landmarks (priority + 4-kind cap), Biome groundcover, Fault drop geometry, and `--no-landmarks` minimal mode.
 - [Sampling and CLI](./sampling-and-cli.md) covers stdout vs `--output`, deterministic stratified sampling, `--exact`, `--exclude`, and error exit codes.

@@ -1,12 +1,12 @@
 ---
 name: verify-git-strata
-description: "Build git-strata, render multi-theme SVG variants against an isolated fixture or real Git repo, capture browser PNG screenshots via Orca, and verify CLI/visual behavior after design or rendering changes."
+description: "Build git-strata, render multi-theme 3D Biome SVG variants against an isolated fixture or real Git repo, capture browser PNG screenshots via Orca, and verify CLI/visual behavior after design or rendering changes."
 disable-model-invocation: true
 ---
 
 # Verify git-strata
 
-Drive the compiled `git-strata` Go CLI and inspect its rendered SVG output in a real browser across themes (`earth`, `obsidian`, `atlas`), scales (`elevation`, `stratigraphic`), and diorama modes (`playful`, `minimal`).
+Drive the compiled `git-strata` Go CLI and inspect its rendered 3D isometric Biome SVG output in a real browser across themes (`earth`, `obsidian`, `atlas`) and diorama modes (`playful`, `minimal`).
 
 Before driving a feature, read [features/README.md](features/README.md) and the matching feature file.
 
@@ -19,7 +19,7 @@ RUN_ID="design-$(date +%H%M%S)"
 .claude/skills/verify-git-strata/scripts/verify.sh launch --run-id "$RUN_ID"
 ```
 
-To verify against an external repository instead of the deterministic fixture (for example, a local clone of `stablyai/orca`):
+To verify against an external repository instead of the deterministic fixture (for example, a local clone of `stablyai/orca`, `jqlang/jq`, or `antirez/sds`):
 
 ```sh
 .claude/skills/verify-git-strata/scripts/verify.sh launch --run-id "$RUN_ID" --repo /path/to/repo
@@ -45,7 +45,7 @@ Do not continue to `capture` if `doctor` exits non-zero.
 
 ## Drive
 
-Render SVGs and validate well-formed XML across the default variant set (`earth,obsidian,atlas,stratigraphic,minimal`), or pass `--variants` for a subset:
+Render SVGs and validate well-formed XML across the default variant set (`earth,obsidian,atlas,minimal`), or pass `--variants` for a subset:
 
 ```sh
 .claude/skills/verify-git-strata/scripts/verify.sh render --run-id "$RUN_ID"
@@ -57,11 +57,11 @@ Open the rendered contact sheet and each variant SVG in an isolated Orca browser
 .claude/skills/verify-git-strata/scripts/verify.sh capture --run-id "$RUN_ID"
 ```
 
-For custom flag combinations (such as `--order oldest`, `--buckets quarter`, `--exact`, or `--exclude`), invoke the built binary directly from the run directory:
+For custom flag combinations (such as `--as-of head`, `--as-of YYYY-MM-DD`, `--exact`, `--width`, or `--exclude`), invoke the built binary directly from the run directory:
 
 ```sh
 source "/tmp/git-strata-verify-$RUN_ID/state.env"
-"$BINARY" --repo "$TARGET_REPO" --theme obsidian --order oldest --output "$EVIDENCE_DIR/svgs/custom.svg"
+"$BINARY" --repo "$TARGET_REPO" --theme obsidian --as-of head --output "$EVIDENCE_DIR/svgs/custom.svg"
 ```
 
 ## Evidence
@@ -69,14 +69,14 @@ source "/tmp/git-strata-verify-$RUN_ID/state.env"
 Proof artifacts are stored under `/tmp/git-strata-evidence/$RUN_ID/`:
 
 - `svgs/<variant>.svg` — raw SVG files written by the compiled CLI binary.
-- `contact-sheet.html` — side-by-side comparison page embedding all rendered SVGs.
+- `contact-sheet.html` — side-by-side comparison page embedding all rendered SVGs via `<img>`.
 - `shots/contact-sheet.png` and `shots/<variant>.png` — real browser PNG screenshots captured via Orca.
 - `cli-log.txt` — exact CLI commands, stderr, exit codes, and output byte counts.
 - `manifest.json` — variant inventory and paths.
 
 Proof standards:
 - Exercise the compiled `git-strata` binary, never unit-test helpers or mocked render calls.
-- Open every captured PNG screenshot directly with your file-reading tool and inspect text contrast, label truncation, clipping, Legend alignment, and Landmark placement. Do not declare visual success from XML validity or exit code alone.
+- Open every captured PNG screenshot directly with your file-reading tool and inspect text contrast, label truncation, clipping, 6-era age legend alignment, Fault wall seams, and Landmark placement. Do not declare visual success from XML validity or exit code alone.
 - Verify side effects alongside visual output: check output file existence, non-zero byte size, well-formed XML, and byte-identical determinism across repeated runs when testing sampling or CLI behavior.
 
 ## Cleanup
