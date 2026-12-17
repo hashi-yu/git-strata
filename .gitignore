@@ -1,4 +1,21 @@
+# Compiled binaries and release artifacts
 /git-strata
+/git-strata.exe
+dist/
+
+# Go test, coverage, and profile outputs
+*.test
+*.out
+coverage.*
+*.prof
+
+# Generated SVGs (keep checked-in README examples)
 *.svg
 !docs/examples/*.svg
+
+# Local agent tooling and scratch notes
+.claude/
+git-strata.md
+
+# OS files
 .DS_Store
