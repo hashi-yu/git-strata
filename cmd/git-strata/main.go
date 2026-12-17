@@ -25,16 +25,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	f.StringVar(&cfg.Output, "o", "", "alias for --output")
 	f.StringVar(&cfg.Title, "title", "", "override repository title")
 	theme := f.String("theme", string(cfg.Theme), "earth, obsidian or atlas")
-	scale := f.String("scale", string(cfg.Scale), "elevation or stratigraphic")
-	order := f.String("order", string(cfg.Order), "size, oldest or name")
-	buckets := f.String("buckets", string(cfg.Buckets), "auto, year, quarter, month or week")
-	minimal := f.Bool("no-landmarks", false, "render a minimal section")
+	asOf := f.String("as-of", string(cfg.AsOf), "reference date: today, head (HEAD commit date) or YYYY-MM-DD, in UTC")
+	minimal := f.Bool("no-landmarks", false, "render only terrain and Strata")
 	version := f.Bool("version", false, "print version")
 	f.BoolVar(&cfg.Exact, "exact", false, "blame every eligible file")
 	f.IntVar(&cfg.MaxFiles, "max-files", cfg.MaxFiles, "sampling budget (0 disables sampling)")
 	f.IntVar(&cfg.Workers, "workers", cfg.Workers, "parallel blame processes")
 	f.IntVar(&cfg.MaxFileKB, "max-kb", cfg.MaxFileKB, "maximum file size in KiB")
-	f.IntVar(&cfg.WindowDays, "window-days", cfg.WindowDays, "activity window ending at HEAD")
 	f.IntVar(&cfg.Width, "width", cfg.Width, "SVG width in pixels")
 	f.Func("exclude", "path glob or substring (repeatable)", func(s string) error {
 		if s == "" {
@@ -58,9 +55,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	cfg.Theme = model.ThemeName(*theme)
-	cfg.Order = model.SortOrder(*order)
-	cfg.Scale = model.ScaleMode(*scale)
-	cfg.Buckets = model.BucketMode(*buckets)
+	cfg.AsOf = model.AsOf(*asOf)
 	if *minimal {
 		cfg.Diorama = model.DioramaMinimal
 	}

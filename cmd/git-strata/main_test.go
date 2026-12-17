@@ -21,7 +21,8 @@ func TestRun(t *testing.T) {
 		}
 		return out.String()
 	}
-	invoke(2, "--scale", "invalid")
+	invoke(2, "--theme", "invalid")
+	invoke(2, "--as-of", "yesterday")
 	invoke(2, "--workers", "0")
 	invoke(1, "--repo", dir)
 	if !strings.Contains(invoke(0, "--version"), "v0.1.0") {
@@ -37,10 +38,17 @@ func TestRun(t *testing.T) {
 			t.Fatalf("%v %s", err, b)
 		}
 	}
-	args := []string{"--repo", dir, "--theme", "atlas", "--width", "800", "--exclude", "a.*", "--exclude", "b.txt", "--title", "A&B", "--no-landmarks"}
+	args := []string{"--repo", dir, "--as-of", "head", "--theme", "atlas", "--width", "800", "--exclude", "a.*", "--exclude", "b.txt", "--title", "A&B", "--no-landmarks"}
 	svg := invoke(0, args...)
 	if !strings.Contains(svg, "A&amp;B") || !strings.Contains(svg, "2 surviving lines") || !strings.Contains(svg, `width="800"`) || strings.Contains(svg, "diorama-") {
 		t.Fatal(svg)
+	}
+	dormant := invoke(0, "--repo", dir, "--as-of", "2100-01-01")
+	if !strings.Contains(dormant, "ARID BADLANDS") || !strings.Contains(dormant, "as of 2100-01-01") {
+		t.Fatal("--as-of did not move the reference date")
+	}
+	if head := invoke(0, "--repo", dir, "--as-of", "head"); !strings.Contains(head, "YOUNG MEADOW") {
+		t.Fatal("--as-of head did not pin the reference date")
 	}
 	path := filepath.Join(dir, "out.svg")
 	for _, flag := range []string{"-o", "--output"} {

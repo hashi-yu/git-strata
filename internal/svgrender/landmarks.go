@@ -9,604 +9,449 @@ import (
 	"github.com/hashi-yu/git-strata/internal/model"
 )
 
-// calibration sets how strongly Landmarks read. Geometry is shared by all of
-// them; only these values differ.
-type calibration struct {
-	throw   float64 // vertical offset across a Fault, px; must be positive
-	shear   float64 // half-width of the crushed zone beside a Fault, 0 for none
-	dome    float64 // arch of the Strata under a Volcano, px
-	cone    float64 // height of the Volcano above that arch, px
-	caldera float64 // crater radius, px
-	bowl    float64 // crater depth, px; less than cone
-	smoke   smokeStyle
-	chamber float64 // Magma chamber size, 1 is 27×15 px
-	dike    float64 // half-width of the lava core at the crater, px
-	sills   int     // side intrusions off the conduit
-	flows   bool    // lava running down the flank
-	relief  float64 // Fossil contrast against its Stratum, 0–1
-	trees   int     // per Pine grove, at most 5
-}
-
-type smokeStyle int
+// Focal Landmarks are drawn in two passes: plant puts solid bodies among the
+// terrain strips, dress draws what lies on or in front of the cutaway wall.
 
 const (
-	smokeCurl smokeStyle = iota
-	smokeWisps
-	smokePlume
+	coneFoot, coneWaist, coneRim = 37.0, 19.0, 9.5
+	ventFoot                     = 25.0
 )
 
-var calibrations = map[string]calibration{
-	"survey":      {throw: 9, dome: 8, cone: 21, caldera: 7, bowl: 7, smoke: smokeWisps, chamber: 1, dike: 1.5, relief: .5, trees: 4},
-	"illustrated": {throw: 13, shear: 4, dome: 11, cone: 27, caldera: 10, bowl: 10, smoke: smokePlume, chamber: 1.3, dike: 2.3, sills: 2, flows: true, relief: .7, trees: 5},
-	"minimal":     {throw: 6, dome: 6, cone: 13, caldera: 8, bowl: 6, smoke: smokeCurl, chamber: .75, dike: 1.1, relief: .3, trees: 3},
+// captions explain a Landmark in the legend.
+var captions = map[model.LandmarkKind]string{
+	model.LandmarkVolcano:     "Volcano = most commits, 30d",
+	model.LandmarkFault:       "Dropped block = mostly fixes, 30d",
+	model.LandmarkGeyser:      "Geyser = busiest module, 30d",
+	model.LandmarkSurveyRig:   "Rig = tests",
+	model.LandmarkCornerstone: "Cornerstone = oldest lines",
+	model.LandmarkFossil:      "Fossil = oldest lines",
+	model.LandmarkSurveyFlag:  "Flag = highest peak",
+	model.LandmarkGlacier:     "Ice = no commits, 12mo",
 }
 
-// active is the one place to change the style.
-var active = calibrations["illustrated"]
-
-// Layers paint back to front. Strata go between sky and edifice, the
-// groundline between surface and crater.
-type layer int
-
-const (
-	sky layer = iota
-	edifice
-	underground
-	surface
-	crater
-	layerCount
-)
-
-type box struct{ x0, y0, x1, y1 float64 }
-
-type scene struct {
-	*section
-	theme
-	ink    tones
-	cal    calibration
-	id     string
-	layers [layerCount]strings.Builder
-	taken  []box // ground that labels and Fossils must avoid
+func (s *scene) group(kind model.LandmarkKind, draw func()) {
+	s.write(`<g class="diorama-%s">`, kind)
+	draw()
+	s.write(`</g>`)
 }
 
-func (s *scene) add(l layer, kind model.LandmarkKind, format string, args ...any) {
-	fmt.Fprintf(&s.layers[l], `<g class="diorama-%s">%s</g>`, kind, fmt.Sprintf(format, args...))
+// vent is where a Volcano stands: cut by the front wall, or in its own cell.
+func (s *scene) vent(l model.Landmark) (x, z float64) {
+	if l.Row == 0 {
+		return s.center(l.Column), 0
+	}
+	return s.center(l.Column), (float64(l.Row) + .5) * s.cellD
 }
 
-func (s *scene) reserve(x0, y0, x1, y1 float64) { s.taken = append(s.taken, box{x0, y0, x1, y1}) }
-
-func (s *scene) clear(x0, y0, x1, y1 float64) bool {
-	for _, b := range s.taken {
-		if x0 < b.x1 && x1 > b.x0 && y0 < b.y1 && y1 > b.y0 {
-			return false
+// geyserSite is a spot near the front wall. It moves aside for a Survey flag on the same cell.
+func (s *scene) geyserSite(l model.Landmark) (x, z, rim float64) {
+	x, z = (float64(l.Column)+.42)*s.cellW, s.cellD*.5
+	for _, f := range s.p.Find(model.LandmarkSurveyFlag) {
+		if f.Column == l.Column && f.Row == 0 {
+			x += .34 * s.cellW
 		}
 	}
-	if s.fault != nil {
-		a, b := s.fault.plane(y0), s.fault.plane(y1)
-		if x0 < max(a, b)+5 && x1 > min(a, b)-5 {
-			return false
-		}
-	}
-	return true
+	return x, z, max(s.height(x, z), s.height(x-14, z), s.height(x+14, z)) + 13
 }
 
-func (s *scene) center(l model.Landmark) float64 { return s.knots[l.Column+1] }
+// flagSite is the highest mesh point of the flagged cell that a Geyser leaves free.
+func (s *scene) flagSite(l model.Landmark) (x, z float64) {
+	perCell, best := s.nx/len(s.p.Grid), -1.0
+	gx, gz := math.Inf(1), 0.0
+	for _, g := range s.p.Find(model.LandmarkGeyser) {
+		gx, gz, _ = s.geyserSite(g)
+	}
+	for i := l.Column * perCell; i <= (l.Column+1)*perCell; i++ {
+		for j := max(1, l.Row*facetRows); j <= (l.Row+1)*facetRows; j++ {
+			a, b := float64(i)*s.facetW, float64(j)*s.facetD
+			if s.mesh[i][j] > best && math.Hypot(a-gx, b-gz) > ventFoot+8 {
+				best, x, z = s.mesh[i][j], a, b
+			}
+		}
+	}
+	return x, z
+}
 
-// deform turns Landmarks that move rock into geometry before anything is drawn.
-func (s *scene) deform(p model.ChartPlan) {
-	var swells []swell
-	faultX, throw := 0., 0.
-	for _, l := range p.Landmarks {
-		x := s.center(l)
+// beside moves a marker off the wall centre when the Survey rig drills there.
+func (s *scene) beside(column int) float64 {
+	for _, l := range s.p.Landmarks {
+		if l.Column == column && l.Kind == model.LandmarkSurveyRig {
+			return (float64(column) + .24) * s.cellW
+		}
+	}
+	return s.center(column)
+}
+
+// plant reserves ground for the focal Landmarks and adds their solid bodies.
+func (s *scene) plant() {
+	for _, l := range s.p.Landmarks {
 		switch l.Kind {
 		case model.LandmarkVolcano:
-			size := .78 + .3*p.Columns[l.Column].ChurnIntensity
-			swells = append(swells, swell{
-				x: x, dome: s.cal.dome * size, domeW: min(.5*s.step, 56),
-				cone: s.cal.cone * size, coneW: min(.4*s.step, 38*size),
-				craterR: s.cal.caldera * size, craterD: s.cal.bowl * size, lean: -.09 * s.cal.cone * size,
-			})
+			x, z := s.vent(l)
+			s.busy = append(s.busy, clearing{x, z, 43})
+			s.put(x, max(0, z-coneFoot), func() { s.group(l.Kind, func() { s.cone(x, z) }) })
+		case model.LandmarkGeyser:
+			x, z, rim := s.geyserSite(l)
+			s.busy = append(s.busy, clearing{x, z, 27})
+			s.put(x-ventFoot, max(0, z-ventFoot), func() { s.group(l.Kind, func() { s.terraces(x, z, rim) }) })
+		case model.LandmarkSurveyRig:
+			s.busy = append(s.busy, clearing{s.center(l.Column), 4, 17})
+		case model.LandmarkSurveyFlag:
+			x, z := s.flagSite(l)
+			s.busy = append(s.busy, clearing{x, z, 9})
+		}
+	}
+}
+
+// dress draws everything that must not be hidden by the terrain.
+func (s *scene) dress() {
+	onWall := func(kind model.LandmarkKind, draw func()) {
+		s.group(kind, func() {
+			s.write(`<g transform="%s">`, s.frontPlane())
+			draw()
+			s.write(`</g>`)
+		})
+	}
+	for _, l := range s.p.Landmarks {
+		switch l.Kind {
+		case model.LandmarkMagmaChamber:
+			onWall(l.Kind, func() { s.magmaChamber(s.center(l.Column)) })
+			s.plume(s.at(s.center(l.Column), 0, s.height(s.center(l.Column), 0)+coneHeight, 0), 1.15)
 		case model.LandmarkFault:
-			// Past the foot of a Volcano on the same Column.
-			faultX, throw = x+min(.42*s.step, 46), s.cal.throw
+			onWall(l.Kind, func() { s.fault(l.Column) })
+		case model.LandmarkSurveyRig:
+			s.group(l.Kind, func() { s.surveyRig(l.Column) })
+		case model.LandmarkFossil:
+			onWall(l.Kind, func() { s.fossil(l) })
+		case model.LandmarkCornerstone:
+			s.group(l.Kind, func() { s.cornerstone(l.Column) })
+		case model.LandmarkGeyser:
+			s.eruption(s.geyserSite(l))
+		case model.LandmarkSurveyFlag:
+			s.group(l.Kind, func() { s.surveyFlag(s.flagSite(l)) })
 		}
 	}
-	s.place(swells, faultX, throw)
 }
 
-func (s *scene) swellAt(x float64) swell {
-	for _, w := range s.swells {
-		if w.x == x {
-			return w
+// facing lists the visible sides of a round body, back to front.
+func facing(sides int, half bool, draw func(from, to, nx, nz float64)) {
+	order := make([]int, sides)
+	for i := range order {
+		order[i] = i
+	}
+	middle := func(i int) float64 { return (float64(i) + .5) / float64(sides) * 2 * math.Pi }
+	slices.SortStableFunc(order, func(a, b int) int {
+		if d := math.Sin(middle(b)) - math.Sin(middle(a)); d > 1e-9 {
+			return 1
+		} else if d < -1e-9 {
+			return -1
 		}
-	}
-	return swell{}
-}
-
-// along samples the ground from x0 to x1, offset downwards by dy.
-func (s *scene) along(x0, x1, dy float64, n int) []point {
-	ps := make([]point, n+1)
-	for i := range ps {
-		x := x0 + (x1-x0)*float64(i)/float64(n)
-		ps[i] = point{x, s.ground(x) + dy}
-	}
-	return ps
-}
-
-func (s *scene) landmark(l model.Landmark, p model.ChartPlan) {
-	x := s.center(l)
-	switch l.Kind {
-	case model.LandmarkVolcano:
-		s.volcano(x)
-	case model.LandmarkMagmaChamber:
-		s.magmaChamber(x)
-	case model.LandmarkFault:
-		s.faultSeam()
-	case model.LandmarkFossil:
-		s.fossil(l, p)
-	case model.LandmarkSurveyRig:
-		s.surveyRig(x)
-	case model.LandmarkCloud:
-		s.cloud(x)
-	case model.LandmarkPineGrove:
-		s.pineGrove(x, l.Column)
-	case model.LandmarkGlacier:
-		s.glacier(x)
-	}
-}
-
-// rough is a fixed run of chips that keeps broken rock irregular.
-var rough = [...]float64{.2, .9, .35, 1, .1, .7, .45, .85, .25, .6}
-
-// hug is a point off px above the ground, along its normal.
-func (s *scene) hug(x, off float64) point {
-	p, a := s.surfacePointAndSlope(x)
-	return point{p.x + off*math.Sin(a), p.y - off*math.Cos(a)}
-}
-
-// volcano cuts a cone open through its vent. From back to front: the far crater
-// wall, the cone and its beds, the feeder, the lava lake, then the near lip.
-func (s *scene) volcano(x float64) {
-	w := s.swellAt(x)
-	size := w.cone / s.cal.cone
-	lipL, lipR := x-w.craterR, x+w.craterR
-	floor := s.ground(x)
-	const fill = .42 // share of the crater depth under lava
-	level := floor - w.craterD*fill
-	shore := w.craterR * math.Sqrt(fill)
-
-	s.add(sky, model.LandmarkVolcano, "%s", s.craterWall(w, size, level, shore))
-	s.add(edifice, model.LandmarkVolcano, "%s", s.cone(w, size))
-
-	// Feeder neck. The primary Volcano's conduit paints over it.
-	neck := func(share, pad float64) string {
-		return s.vein(x, floor, floor+32*size, 1.2, func(u float64) float64 { return (pad + share*s.cal.dike) * (1 - u) })
-	}
-	s.add(underground, model.LandmarkVolcano, `<path d="%s" fill="%s" stroke="%s" stroke-width="1.3"/><path d="%s" fill="url(#%sheat)"/>`,
-		neck(1, .65), s.lava, s.ink.dike, neck(.45, 0), s.id)
-
-	var b strings.Builder
-	silhouette := smooth("M", s.along(x-w.coneW, lipL, 0, 5), false) + smooth("L", s.along(lipL, lipR, 0, 6), false) + smooth("L", s.along(lipR, x+w.coneW, 0, 5), false)
-	fmt.Fprintf(&b, `<path d="%s" fill="none" stroke="url(#%sflank)" stroke-width="%g" stroke-linejoin="round"/>`, silhouette, s.id, s.groundWidth+.4)
-	if s.cal.flows {
-		b.WriteString(s.flow(x+shore*.5, lipR, lipR+(w.coneW-w.craterR)*.66, level, 3.8*size))
-	}
-	// The lake runs straight into the conduit. Cooled plates ride on it and the
-	// gaps between them are the glowing fissures.
-	afloat := func(u, v float64) point { return point{x + u*shore, level - v*size} }
-	bowl := func(u float64) point { return point{x + u*w.craterR, s.ground(x+u*w.craterR) + .4} }
-	throat := s.cal.dike
-	fmt.Fprintf(&b, `<path d="%sZ" fill="url(#%smelt)"/><path d="`, poly("M",
-		afloat(-1, 0), afloat(-.7, 1), afloat(-.3, 1.5), afloat(.2, 1.3), afloat(.65, 1.1), afloat(1, 0), bowl(.6), bowl(.3),
-		point{x + throat, floor + 2.5}, point{x - throat, floor + 2.5}, bowl(-.3), bowl(-.6)), s.id)
-	for _, plate := range [...][]point{
-		{{-1.02, .1}, {-.78, 1}, {-.42, .9}, {-.5, -.3}, {-.8, -.7}},
-		{{.4, 1.1}, {.8, .9}, {1.02, 0}, {.72, -.8}, {.48, -.1}},
-		{{-.3, .5}, {.05, .9}, {.28, .2}, {.02, -.6}, {-.22, -.3}},
-		{{-.25, 1.7}, {.1, 1.8}, {.3, 1.4}, {0, 1.2}},
-	} {
-		for i, p := range plate {
-			plate[i] = afloat(p.x, p.y)
-		}
-		b.WriteString(poly("M", plate...) + "Z")
-	}
-	fmt.Fprintf(&b, `" fill="%s"/>`, blend(s.ink.dike, s.lava, .12))
-	// A tongue buries the east lip.
-	for i, side := range [...]float64{-1, 1} {
-		if side > 0 && s.cal.flows {
-			break
-		}
-		var face, root []point
-		for j := range 6 {
-			px := x + side*(w.craterR-.4-(w.craterR-shore)*float64(j)/5)
-			face = append(face, s.hug(px, (.4+1.2*rough[j+3*i])*size))
-			root = append(root, s.hug(px, -1.2))
-		}
-		slices.Reverse(root)
-		fmt.Fprintf(&b, `<path d="%s%sZ" fill="%s"/>`, poly("M", face...), poly("L", root...), blend(s.ink.basalt, "#FFFFFF", .16))
-	}
-	s.add(crater, model.LandmarkVolcano, "%s", b.String())
-	s.reserve(x-w.coneW*.7, 0, x+w.coneW*.7, floor+24)
-	s.emission(x, level, w)
-}
-
-// craterWall is the far side of the crater, lit from the lake. It hangs below
-// the bowl, where the Strata cover it.
-func (s *scene) craterWall(w swell, size, level, shore float64) string {
-	l, r := s.ground(w.x-w.craterR), s.ground(w.x+w.craterR)
-	rim := func(u float64) float64 { return l + (r-l)*(u+1)/2 + 1.5*size*(1-u*u) }
-	crest := []point{{w.x - w.craterR, l}}
-	for i := range 9 {
-		u := float64(i+1)/5 - 1
-		crest = append(crest, point{w.x + u*w.craterR, rim(u) - (1.5*rough[i]-.6)*size})
-	}
-	crest = append(crest, point{w.x + w.craterR, r}, point{w.x + shore, level + 1.5*size}, point{w.x - shore, level + 1.5*size})
-	var joints strings.Builder
-	for i := range 6 {
-		u := (float64(i)+rough[i]*.5)*.27 - .75
-		y := rim(u) + size
-		fmt.Fprintf(&joints, "M%.1f %.1fl%.1f %.1f", w.x+u*w.craterR, y, -u, max(0, level-y)*(.4+.4*rough[i+1]))
-	}
-	return fmt.Sprintf(`<path d="%sZ" fill="url(#%swall)"/><path d="%s" stroke="%s" stroke-width=".6" stroke-opacity=".8"/>`, poly("M", crest...), s.id, joints.String(), s.ink.dike)
-}
-
-// cone is the body above its buried foot, with ash beds that follow former
-// surfaces of the same cone.
-func (s *scene) cone(w swell, size float64) string {
-	foot := func(x float64) float64 { return s.ground(x) + w.edifice(x) }
-	// The groundline stroke covers the chords of this coarse outline.
-	top := slices.Concat(s.along(w.x-w.coneW, w.x-w.craterR, 0, 5), s.along(w.x-w.craterR, w.x+w.craterR, 0, 4), s.along(w.x+w.craterR, w.x+w.coneW, 0, 5))
-	var under []point
-	for i := range 9 {
-		u := 1 - float64(i)/4
-		x := w.x + u*w.coneW
-		under = append(under, point{x, foot(x) + 7*size*(1-u*u)*(1-u*u)})
-	}
-	var ash strings.Builder
-	for _, share := range [...]float64{.71, .33} { // of the cone's height
-		// A bed crops out in the crater, or meets the conduit below it.
-		in := w.craterR * math.Sqrt(max(.1, 1-(1-share)*w.cone/w.craterD))
-		out := w.craterR + (w.coneW-w.craterR)*.72
-		for _, side := range [...]float64{-1, 1} {
-			var bed []point
-			for i := range 4 {
-				x := w.x + side*(in+(out-in)*float64(i)/3)
-				bed = append(bed, point{x, foot(x) - share*w.uncut(x)})
-			}
-			ash.WriteString(smooth("M", bed, false))
-		}
-	}
-	return fmt.Sprintf(`<path d="%s%sZ" fill="url(#%scone)" stroke="%s" stroke-width=".7" stroke-opacity=".5"/><path d="%s" fill="none" stroke="%s" stroke-width="%.1f" stroke-opacity=".55"/><path d="%s%sZ" fill="url(#%sscoria)"/>`,
-		poly("M", top...), smooth("L", under, false), s.id, s.ink.dike,
-		ash.String(), blend(s.ink.basalt, s.fossilStroke, .5), 1.7*size,
-		poly("M", top...), poly("L", under...), s.id)
-}
-
-// flow spills a tongue from the lake over the lip and down the flank. It thins
-// and cools to a blunt toe at x1.
-func (s *scene) flow(x0, lip, x1, level, thick float64) string {
-	// The bed is the lake and then the ground. Its slope is read over a wide
-	// span, so the tongue rounds the lip instead of folding over it.
-	bed := func(x float64) float64 {
-		if x < lip {
-			return min(s.ground(x), level)
-		}
-		return s.ground(x)
-	}
-	at := func(u, off float64) point {
-		x := x0 + (x1-x0)*u
-		sin, cos := math.Sincos(math.Atan((bed(x+2.5) - bed(x-2.5)) / 5))
-		return point{x + off*sin, bed(x) - off*cos}
-	}
-	const n = 7
-	var top, under []point
-	for i := range n + 1 {
-		u := float64(i) / n
-		h := thick * (1 - .6*u) * (.8 + .5*rough[i])
-		if i == 0 || i == n {
-			h *= .35
-		}
-		top, under = append(top, at(u, h*.6)), append(under, at(u, -h*.4))
-	}
-	slices.Reverse(under)
-	var clinker strings.Builder
-	for _, u := range [...]float64{.55, .72, .87} {
-		p, q := at(u, thick*.12), at(u+.04, thick*.2)
-		fmt.Fprintf(&clinker, "M%.1f %.1fL%.1f %.1f", p.x, p.y, q.x, q.y)
-	}
-	return fmt.Sprintf(`<path d="%s%sZ" fill="url(#%stongue)" stroke="%s" stroke-width=".9" stroke-linejoin="round"/><path d="%s" stroke="%s" stroke-width=".9" stroke-opacity=".7" stroke-linecap="round"/>`,
-		smooth("M", top, false), smooth("L", under, false), s.id, s.ink.dike, clinker.String(), s.ink.dike)
-}
-
-// vein is a sheet of magma that wanders between two depths. half is its
-// half-width at a share of the way down.
-func (s *scene) vein(x, y0, y1, wander float64, half func(u float64) float64) string {
-	var l, r []point
-	n := max(4, int((y1-y0)/28))
-	for i := range n + 1 {
-		u := float64(i) / float64(n)
-		y := y0 + (y1-y0)*u
-		c := x + wander*math.Sin(u*9.5+.4)*math.Sin(u*math.Pi)
-		h := half(u) * (1 + .2*math.Sin(u*23)*math.Sin(u*math.Pi))
-		l, r = append(l, point{c - h, y}), append(r, point{c + h, y})
-	}
-	slices.Reverse(r)
-	return smooth("M", l, false) + smooth("L", r, false) + "Z"
-}
-
-// emission draws smoke, scaled to the sky that is left above the crater.
-func (s *scene) emission(x, y float64, w swell) {
-	room := y - s.top - 5
-	scale := min(1, room/44) * min(1.1, w.cone/s.cal.cone)
-	at := func(px, py float64) (float64, float64) { return x + px*scale, y + py*scale }
-	curl := func(width, opacity float64, ps ...float64) string {
-		pts := make([]point, 0, len(ps)/2)
-		for i := 0; i < len(ps); i += 2 {
-			a, b := at(ps[i], ps[i+1])
-			pts = append(pts, point{a, b})
-		}
-		return fmt.Sprintf(`<path d="%s" fill="none" stroke="%s" stroke-width="%g" stroke-opacity="%g" stroke-linecap="round"/>`, smooth("M", pts, false), s.smoke, width, opacity)
-	}
-	var b strings.Builder
-	switch s.cal.smoke {
-	case smokeCurl:
-		b.WriteString(curl(1.1, .5, 0, 0, 3, -9, 0, -17, 5, -25, 11, -28, 15, -25, 13, -21, 9, -22))
-	case smokeWisps:
-		b.WriteString(curl(3.4, .2, 0, 0, 3, -10, 1, -18, 8, -27, 20, -33, 33, -35))
-		b.WriteString(curl(2.2, .32, 1, 0, 5, -9, 4, -16, 11, -23, 21, -26))
-		b.WriteString(curl(1.2, .5, -1, 0, 0, -8, -2, -14, 2, -22, 9, -29))
-	case smokePlume:
-		for _, c := range [][3]float64{{0, -4, 5}, {3, -11, 7}, {-1, -17, 6.5}, {9, -19, 9}, {17, -27, 11}, {7, -28, 8}, {28, -31, 12.5}, {41, -33, 10.5}} {
-			a, d := at(c[0], c[1])
-			fmt.Fprintf(&b, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="url(#%ssmoke)"/>`, a, d, c[2]*scale, s.id)
-		}
-	}
-	s.add(sky, model.LandmarkVolcano, "%s", b.String())
-}
-
-// magmaChamber cuts a chamber and a dike through the Strata up to the crater floor.
-func (s *scene) magmaChamber(x float64) {
-	mouth := s.ground(x)
-	height := s.bottom - mouth
-	rx := min(27*s.cal.chamber, .27*s.step)
-	ry := min(15*s.cal.chamber, .65*rx, .16*height)
-	cy := s.bottom - ry*.8
-	blob := func(scale float64, dx, dy float64) string {
-		var ps []point
-		for i, r := range [...]float64{1, .9, 1.04, .93, 1, .9, 1.06, .95, .97, 1.05} {
-			a := float64(i) * math.Pi / 5
-			ps = append(ps, point{x + dx + rx*scale*r*math.Cos(a), cy + dy + ry*scale*r*math.Sin(a)})
-		}
-		return smooth("M", ps, true)
-	}
-	conduit := func(half func(u float64) float64) string { return s.vein(x, mouth, cy, 3.4, half) }
-	wall := func(u float64) float64 { return s.cal.dike * (1 + .9*u*u) }
-	var b strings.Builder
-	fmt.Fprintf(&b, `<ellipse cx="%.1f" cy="%.1f" rx="%.1f" ry="%.1f" fill="url(#%smagma)" opacity=".55"/>`, x, cy, rx*1.75, ry*2.3, s.id)
-	for i := range s.cal.sills {
-		y := mouth + height*(.42+.22*float64(i))
-		side := 1 - 2*float64(i%2)
-		fmt.Fprintf(&b, `<path d="M%.1f %.1fQ%.1f %.1f %.1f %.1fQ%.1f %.1f %.1f %.1fZ" fill="%s" stroke="%s" stroke-width="1.3"/>`,
-			x, y-3, x+side*16, y-3.4, x+side*27, y-1, x+side*15, y+2.6, x, y+3, s.lava, s.ink.dike)
-	}
-	fmt.Fprintf(&b, `<path d="%s" fill="%s"/><path d="%s" fill="%s"/>`, blob(1.12, 0, 0), s.ink.dike, conduit(func(u float64) float64 { return wall(u) + 1.3 }), s.ink.dike)
-	fmt.Fprintf(&b, `<path d="%s" fill="%s"/><path d="%s" fill="%s"/>`, blob(1, 0, 0), s.lava, conduit(wall), s.lava)
-	fmt.Fprintf(&b, `<path d="%s" fill="url(#%sheat)"/>`, conduit(func(u float64) float64 { return wall(u) * (.45 + .17*math.Sin(u*37)) }), s.id)
-	fmt.Fprintf(&b, `<path d="%s" fill="%s" opacity=".75"/>`, blob(.62, 1, 1.5), s.lavaGlow)
-	if s.cal.sills > 0 {
-		fmt.Fprintf(&b, `<path d="%s" fill="%s" opacity=".8"/>`, blob(.32, 2, 2), blend(s.lavaGlow, "#FFFFFF", .55))
-	}
-	s.add(underground, model.LandmarkMagmaChamber, "%s", b.String())
-	side := s.cal.dike*2.5 + 6
-	s.reserve(x-side, mouth, x+side, s.bottom)
-	s.reserve(x-rx*1.15, cy-ry*1.2, x+rx*1.15, s.bottom)
-	for i := range s.cal.sills {
-		y := mouth + height*(.42+.22*float64(i))
-		side := 1 - 2*float64(i%2)
-		s.reserve(min(x, x+side*28), y-4, max(x, x+side*28), y+4)
-	}
-}
-
-// faultSeam marks the plane that already offsets the Strata.
-func (s *scene) faultSeam() {
-	f := s.fault
-	k := s.surface()
-	y0 := min(s.on(k, f.cuts[k][0], west), s.on(k, f.cuts[k][1], east))
-	at := func(y, off float64) point { return point{f.plane(y) + off, y} }
-	a, z := at(y0, 0), at(s.bottom, 0)
-	var b strings.Builder
-	if s.cal.shear > 0 {
-		c, d := at(y0+math.Abs(f.throw), -s.cal.shear), at(y0+math.Abs(f.throw), s.cal.shear)
-		fmt.Fprintf(&b, `<path d="M%.1f %.1fL%.1f %.1fL%.1f %.1fL%.1f %.1fZ" fill="%s" fill-opacity=".28"/>`, d.x, d.y, z.x+s.cal.shear, z.y, z.x-s.cal.shear, z.y, c.x, c.y, s.ink.basalt)
-		for y := y0 + math.Abs(f.throw) + 4; y < s.bottom-6; y += 9 {
-			p, q := at(y, -s.cal.shear), at(y+5, s.cal.shear)
-			fmt.Fprintf(&b, `<path d="M%.1f %.1fL%.1f %.1f" stroke="%s" stroke-width=".7" stroke-opacity=".5"/>`, p.x, p.y, q.x, q.y, s.ink.seam)
-		}
-	}
-	// The pale edge keeps the seam visible where it crosses dark Strata.
-	lip := at(y0+math.Abs(f.throw)+2, 1.1)
-	fmt.Fprintf(&b, `<path d="M%.1f %.1fL%.1f %.1f" stroke="%s" stroke-width=".7" stroke-opacity=".45"/><path d="M%.1f %.1fL%.1f %.1f" stroke="%s" stroke-width="1.3" stroke-linecap="round"/>`, lip.x, lip.y, z.x+1.1, z.y, s.fossilStroke, a.x, a.y, z.x, z.y, s.ink.seam)
-	// Half arrows on each block point the way it slipped.
-	mid := y0 + math.Abs(f.throw) + (s.bottom-y0)*.3
-	gap := 4.5 + s.cal.shear
-	down := math.Copysign(1, f.throw)
-	arrow := func(off, dir float64) {
-		p, q := at(mid-6*dir, off), at(mid+6*dir, off)
-		barb := math.Copysign(3, off)
-		fmt.Fprintf(&b, `<path d="M%.1f %.1fL%.1f %.1fL%.1f %.1f" fill="none" stroke="%s" stroke-width=".9" stroke-linecap="round" stroke-linejoin="round"/>`, p.x, p.y, q.x, q.y, q.x+barb, q.y-4*dir, s.ink.seam)
-	}
-	arrow(gap, down)
-	arrow(-gap, -down)
-	s.add(underground, model.LandmarkFault, "%s", b.String())
-}
-
-// fossil etches a shell into Bedrock, flattened along the bedding until it fits.
-// A Column with no Bedrock lines hosts it in the oldest Stratum it does have.
-func (s *scene) fossil(l model.Landmark, p model.ChartPlan) {
-	k := 0
-	for k < len(p.Buckets)-1 && p.Columns[l.Column].Values[k] == 0 {
-		k++
-	}
-	cx := s.center(l)
-	want := cx - .24*s.step
-	type fit struct{ x, y, angle, rx, ry float64 }
-	var best fit
-	score := -1.
-	for dx := -.48 * s.step; dx <= .48*s.step; dx += 2 {
-		f := s.seat(k, cx+dx, want)
-		if f.ry <= 0 || !s.clear(f.x-f.rx-1.5, f.y-f.ry, f.x+f.rx+1.5, f.y+f.ry) {
+		return 0
+	})
+	for _, i := range order {
+		nx, nz := math.Cos(middle(i)), math.Sin(middle(i))
+		if half && nz < 0 || nx*.5-nz*.866+.75 < 0 {
 			continue
 		}
-		if v := f.rx + 2*f.ry - .06*math.Abs(f.x-want); v > score {
-			best, score = fit(f), v
-		}
+		draw(float64(i)/float64(sides)*2*math.Pi, float64(i+1)/float64(sides)*2*math.Pi, nx, nz)
 	}
-	if score < 0 {
-		best = fit(s.seat(k, cx, want))
-		best.rx, best.ry = max(best.rx, .5), max(best.ry, .3)
-	}
-	host, ink := s.colors(k, len(p.Buckets))
-	mineral, recess := s.fossilStroke, "#000000"
-	if ink == darkInk {
-		mineral, recess = s.ink.dike, "#FFFFFF"
-	}
-	shade, body, line := blend(host, recess, .4), blend(host, mineral, .08+.1*s.cal.relief), blend(host, mineral, .2+.7*s.cal.relief)
-	scale := best.ry / 9
-	stretch := best.rx / 9
-	weight := min(.8, .3*best.ry)
-	shell := "M0 0C1.5-2 4.2-.8 3.6 2C2.8 5.2-2.6 5.6-4.6 2C-6.8-2.4-3-7.6 2-7.4C7.2-7.2 9.4-1 7.4 4"
-	outline := "M7.4 4C5.6 7.6 1.6 8.6-2 7.9C-6.4 7-9-2.8-5-6.4C-2-9.2 3.6-9 6.6-5.8C9.2-3 9 .9 7.4 4Z"
-	ribs := "M-1.2-8L-.4-6.7M3-8L2.8-7.2M6.4-5.6L5-4.4M8.2-1.6L6.6-1.2M-5.4-5.4L-3.8-4.6M-7.1-1L-5.4-.8M-6 3.6L-4.4 2.4M-2.8 7.3L-1.8 4.6M2.4 7.8L1.2 4.7M5.6 6L3.2 3.4"
-	if l.Trilobite {
-		outline = "M-8.6 0C-8.6-5-5-7.4-1.6-6.6C3.4-6.2 8-3.6 8.8 0C8 3.6 3.4 6.2-1.6 6.6C-5 7.4-8.6 5-8.6 0Z"
-		shell = "M-3.4-6.6C-1.8-3-1.8 3-3.4 6.6M-3-2.2C1-2.6 5-1.6 8.4 0C5 1.6 1 2.6-3 2.2"
-		ribs = "M-.4-6.3C.6-3 .6 3-.4 6.3M2-5.8C3-2.6 3 2.6 2 5.8M4.4-4.8C5.2-2 5.2 2 4.4 4.8M6.6-3.2C7-1.4 7 1.4 6.6 3.2M-6-3.6L-5-2.4M-6 3.6L-5 2.4"
-	}
-	if best.ry < 4 {
-		ribs = ""
-	}
-	s.add(underground, model.LandmarkFossil, `<g transform="translate(%.1f %.1f) rotate(%.1f) scale(%.3f %.3f)" fill="none" stroke-linecap="round"><path d="%s" fill="%s" transform="translate(-.7 -.8)"/><path d="%s" fill="%s"/><path d="%s%s" stroke="%s" stroke-width="%.2f"/></g>`,
-		best.x, best.y, best.angle*180/math.Pi, stretch, scale, outline, shade, outline, body, shell, ribs, line, weight/math.Sqrt(scale*stretch))
-	s.reserve(best.x-best.rx, best.y-best.ry, best.x+best.rx, best.y+best.ry)
 }
 
-// seat fits a shell of at most 9 px radius between horizons k and k+1 near x.
-func (s *scene) seat(k int, x, want float64) (f struct{ x, y, angle, rx, ry float64 }) {
-	top, floor := s.at(k+1, x), s.at(k, x)
-	thick := floor - top
-	margin := min(1.2, .12*thick) // room for the shadow and half a stroke
-	f.x = x
-	f.y = top + thick*.5
-	if thick > 30 {
-		f.y = floor - 15 // rest near the base of a thick bed
+// ring returns n points of a circle around (x, z).
+func (s *scene) ring(x, z, y, radius, drop float64, n int) []point {
+	var out []point
+	for i := range n {
+		a := float64(i) / float64(n) * 2 * math.Pi
+		out = append(out, s.at(x+radius*math.Cos(a), z+radius*math.Sin(a), y, drop))
 	}
-	share := (floor - f.y) / max(thick, .01)
-	slope := func(k int) float64 { return (s.at(k, x+2) - s.at(k, x-2)) / 4 }
-	f.angle = math.Atan(slope(k+1)*share + slope(k)*(1-share))
-	f.ry = min(9, thick/2-margin)
-	f.rx = min(9, 2.2*f.ry)
-	for range 60 {
-		if f.ry <= 0 {
+	return out
+}
+
+// cone builds a Volcano. One that stands on the front wall is cut in half and
+// shows its inside there.
+func (s *scene) cone(x, z float64) {
+	drop, base, cut := s.drop[s.column(x)], s.height(x, z), z == 0
+	spot := func(radius, y, a float64) point {
+		return s.at(x+radius*math.Cos(a), z+radius*math.Sin(a), y, drop)
+	}
+	foot := func(a float64) float64 {
+		return min(base+7, s.height(x+coneFoot*math.Cos(a), z+coneFoot*math.Sin(a))-2)
+	}
+	waist, rim := base+coneHeight/2, base+coneHeight
+	facing(18, cut, func(a, b, nx, nz float64) {
+		rock := mix("#3B3133", s.t.pick("#A08C88", "#7D6A6C"), max(0, min(1, .5-.55*nx-.45*nz)))
+		s.face(rock, spot(coneFoot, foot(a), a), spot(coneFoot, foot(b), b), spot(coneWaist, waist, b), spot(coneWaist, waist, a))
+		s.face(shade(rock, .92), spot(coneWaist, waist, a), spot(coneWaist, waist, b), spot(coneRim, rim, b), spot(coneRim, rim, a))
+	})
+	if cut {
+		mouth := []point{}
+		for i := range 9 {
+			mouth = append(mouth, spot(coneRim, rim, float64(i)/8*math.Pi))
+		}
+		s.face(mix(s.t.dike, s.t.lava, .35), append(mouth, s.at(x-coneRim/2, z, rim-9, drop), s.at(x+coneRim/2, z, rim-9, drop))...)
+		return
+	}
+	var front []point
+	for i := range 9 {
+		a := math.Pi * (.95 + float64(i)*.12)
+		front = append(front, spot(coneFoot, foot(a), a))
+	}
+	front = append(front, spot(coneRim, rim, .2), spot(coneRim, rim, math.Pi))
+	s.write(`<path transform="scale(2)" stroke="none" fill="url(#%sscoria)" d="%s"/>`, s.id, path(front, true))
+	for _, tongue := range []point{{-1.9, .62}, {-1.15, .95}, {-2.6, .4}} { // direction and length of each lava flow
+		s.face(s.t.lava, s.lavaTongue(tongue, 1, 5, spot, foot, waist, rim)...)
+		s.face(s.t.glow, s.lavaTongue(tongue, .4, 3, spot, foot, waist, rim)...)
+	}
+	s.face(s.t.dike, s.ring(x, z, rim, coneRim, drop, 14)...)
+	s.face(s.t.lava, s.ring(x, z, rim-1.5, coneRim*.78, drop, 14)...)
+	s.face(s.t.hot, s.ring(x, z, rim-1.5, coneRim*.45, drop, 14)...)
+}
+
+// lavaTongue outlines a flow that narrows as it follows the flank down.
+func (s *scene) lavaTongue(flow point, width float64, steps int, spot func(radius, y, a float64) point, foot func(float64) float64, waist, rim float64) []point {
+	along := []float64{0, .2, .5, .75, 1}[:steps]
+	wide := []float64{.34, .2, .13, .09, .01}
+	var left, right []point
+	for i, t := range along {
+		t *= flow.y
+		radius, y := coneRim+(coneWaist-coneRim)*t*2, rim-(rim-waist)*t*2
+		if t >= .5 {
+			radius, y = coneWaist+(coneFoot-coneWaist)*(2*t-1), waist-(waist-foot(flow.x))*(2*t-1)
+		}
+		a := flow.x + .16*math.Sin(t*9)
+		left = append(left, spot(radius+.3, y, a-wide[i]*width))
+		right = append(right, spot(radius+.3, y, a+wide[i]*width))
+	}
+	slices.Reverse(right)
+	return append(left, right...)
+}
+
+func (s *scene) plume(from point, size float64) {
+	s.write(`<g fill="url(#%ssmoke)" clip-path="url(#%sframe)">`, s.id, s.id)
+	x, y := from.x, from.y-4
+	for i := range 6 {
+		q := float64(i)
+		r := (8 + 5.5*q) * size
+		s.write(`<ellipse cx="%.0f" cy="%.0f" rx="%.0f" ry="%.0f"/>`, x, y, r, r*.72)
+		x += (6 + 5*q) * size
+		y = max(s.top+14, y-(11-.8*q)*size)
+	}
+	s.write(`</g>`)
+}
+
+// magmaChamber cuts the primary Volcano open in wall coordinates.
+func (s *scene) magmaChamber(x float64) {
+	t := s.t
+	h := s.height(x, 0)
+	rim := h + coneHeight
+	s.blocked = append(s.blocked, span{x - 32, x + 32})
+	flank := func(d float64) point { return point{x + d, 1 - s.height(x+d, 0)} }
+	profile := []point{flank(-coneFoot), {x - coneWaist, -h - coneHeight/2}, {x - coneRim, -rim}, {x - 4.5, 10 - rim}, {x + 4.5, 10 - rim}, {x + coneRim, -rim}, {x + coneWaist, -h - coneHeight/2}, flank(coneFoot)}
+	outline := path(profile, false)
+	for i := 1; i < 8; i++ {
+		profile = append(profile, flank(coneFoot-2*coneFoot*float64(i)/8))
+	}
+	s.write(`<path fill="%s" d="%s"/><path fill="none" stroke="%s" stroke-width="1.2" d="`, t.basalt, path(profile, true), mix(t.basalt, t.lava, .45))
+	for _, side := range []float64{-1, 1} {
+		s.write(`M%.0f %.0fL%.0f %.0fM%.0f %.0fL%.0f %.0f`, x+19*side, -h-8, x+8*side, 10-rim, x+13*side, -h-5, x+6*side, 18-rim)
+	}
+	s.write(`"/><path fill="url(#%sscoria)" d="%s"/><path fill="none" stroke="%s" stroke-width="1.2" stroke-linejoin="round" d="%s"/>`, s.id, path(profile, true), t.dike, outline)
+
+	level := func(i int) float64 { return 18 + (rim-27)*float64(i)/9 }
+	column := int(x / s.cellW)
+	sway := func(i int) float64 {
+		if i == 9 {
+			return 0
+		}
+		return 5 * (s.noise(i, column, 5) - .5)
+	}
+	tube := func(w float64) string {
+		var left, right []point
+		for i := range 10 {
+			wide := w
+			if i < 3 {
+				wide *= 1.5 - .09*float64(i)
+			}
+			left = append(left, point{x + sway(i) - wide, -level(i)})
+			right = append(right, point{x + sway(i) + wide, -level(i)})
+		}
+		slices.Reverse(right)
+		return path(append(left, right...), true)
+	}
+	chamber := func(k float64) string {
+		var ps []point
+		for i := range 16 {
+			a := float64(i) * math.Pi / 8
+			ps = append(ps, point{x + k*(27+4*s.noise(i, column, 2))*math.Cos(a), -17 + k*(12+2.5*s.noise(i, column, 9))*math.Sin(a)})
+		}
+		return path(ps, true)
+	}
+	sill := func(y, reach, lift, thick float64) string {
+		return fmt.Sprintf("M%.0f %.0fl%.0f-%.0f %.0f-%.0fz", x, -y, reach, lift, -reach, thick)
+	}
+	low, high := level(4), level(6)
+	s.write(`<ellipse cx="%.0f" cy="-17" rx="62" ry="36" fill="url(#%smelt)" fill-opacity=".75"/>`, x, s.id)
+	for _, halo := range []point{{26, .13}, {17, .2}} {
+		s.write(`<path fill="none" stroke="%s" stroke-opacity="%.2f" stroke-width="%.0f" stroke-linecap="round" d="M%.0f %.0fV%.0f"/>`, t.glow, halo.y, halo.x, x, -level(1), -level(7))
+	}
+	s.write(`<path fill="%s" d="%s%s%s%s"/>`, t.dike, tube(6.2), chamber(1.14), sill(low, 30, 6, 3), sill(high, -27, 2, 5))
+	s.write(`<path fill="%s" d="%s%s%s%s"/>`, t.lava, tube(4.3), chamber(1), sill(low+1, 25, 5, 1), sill(high+1, -22, 2, 3))
+	s.write(`<path fill="%s" d="%s%s"/><path fill="%s" d="%s%s"/>`, t.glow, tube(2.2), chamber(.72), t.hot, tube(.8), chamber(.4))
+	s.write(`<path fill="%s" d="M%.1f %.1fh12l-1.5 4h-9z"/><path fill="%s" d="M%.1f %.1fh8l-1 2h-6z"/>`, t.lava, x-6, 7-rim, t.hot, x-4, 8-rim)
+}
+
+// underside closes the gap below a block that stands next to a dropped one.
+func (s *scene) underside() {
+	for _, l := range s.p.Find(model.LandmarkFault) {
+		if l.Column == len(s.drop)-1 {
+			continue
+		}
+		x, z := float64(l.Column+1)*s.cellW, faultThrow/(zx*xy/xx-zy)
+		s.face(shade(s.t.plinth, .6), s.at(x, 0, -plinthHeight, 0), s.at(x, z, -plinthHeight, 0), s.at(x, 0, -plinthHeight-faultThrow, 0))
+		s.flush()
+	}
+}
+
+func (s *scene) fault(column int) {
+	x0, x1 := float64(column)*s.cellW, float64(column+1)*s.cellW
+	s.blocked = append(s.blocked, span{x0 - 4, x0 + 18}, span{x1 - 4, x1 + 4})
+	for _, x := range []float64{x0, x1} {
+		if x > 0 && x < s.length {
+			s.write(`<path fill="none" stroke="%s" stroke-width="2" d="M%.1f %.1fV%.0f"/>`, s.t.dike, x, -s.height(x, 0)-2, plinthHeight+faultThrow)
+		}
+	}
+	ink := "#fff"
+	if luminance(s.colors[len(s.colors)-1]) > .3 {
+		ink = "#111"
+	}
+	s.write(`<path fill="none" stroke="%s" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M%.0f %.0fv13m-3-4l3 4 3-4"/>`, ink, x0+9, faultThrow+8-s.height(x0+9, 0))
+}
+
+func (s *scene) surveyRig(column int) {
+	x, drop := s.center(column), s.drop[column]
+	s.blocked = append(s.blocked, span{x - 9, x + 9})
+	red := s.t.pick("#C8402A", "#FF8A5C")
+	top := drop - s.height(x, 0)
+	s.write(`<g transform="%s"><path stroke="#15181d" stroke-width="3.6" d="M%.1f %.1fV-9"/><path stroke="#E9EEF3" stroke-width="1.7" stroke-dasharray="5 2.5" d="M%.1f %.1fV-10"/><path fill="%s" d="M%.1f-11h7l-3.5 7z"/></g>`,
+		s.frontPlane(), x, top, x, top, red, x-3.5)
+	p := s.surfacePoint(x, 5)
+	s.write(`<g transform="translate(%.1f %.1f)"><g stroke="%s" stroke-linecap="round" fill="none"><path stroke="%s" d="M-3-4L0-34L10-3"/><path stroke-width="1.7" d="M-9 1L0-34L5 4"/><path d="M-7-7L4-5L-5-15L3-14L-3-23L2-22"/></g><path fill="%s" d="M-3-38h6v5h-6z"/></g>`,
+		p.x, p.y, red, mix(red, "#000000", .35), red)
+}
+
+// Fossil line art in a box about 17 units wide: body outline, then inner lines.
+var ammonite, trilobite = [2]string{
+	"M7.4 4C5.6 7.6 1.6 8.6-2 7.9C-6.4 7-9-2.8-5-6.4C-2-9.2 3.6-9 6.6-5.8C9.2-3 9 .9 7.4 4Z",
+	"M0 0C1.5-2 4.2-.8 3.6 2C2.8 5.2-2.6 5.6-4.6 2C-6.8-2.4-3-7.6 2-7.4C7.2-7.2 9.4-1 7.4 4M-1.2-8L-.4-6.7M3-8L2.8-7.2M6.4-5.6L5-4.4M8.2-1.6L6.6-1.2M-5.4-5.4L-3.8-4.6M-7.1-1L-5.4-.8M-6 3.6L-4.4 2.4M-2.8 7.3L-1.8 4.6M2.4 7.8L1.2 4.7M5.6 6L3.2 3.4",
+}, [2]string{
+	"M-8.6 0C-8.6-5-5-7.4-1.6-6.6C3.4-6.2 8-3.6 8.8 0C8 3.6 3.4 6.2-1.6 6.6C-5 7.4-8.6 5-8.6 0Z",
+	"M-3.4-6.6C-1.8-3-1.8 3-3.4 6.6M-3-2.2C1-2.6 5-1.6 8.4 0C5 1.6 1 2.6-3 2.2M-.4-6.3C.6-3 .6 3-.4 6.3M2-5.8C3-2.6 3 2.6 2 5.8M4.4-4.8C5.2-2 5.2 2 4.4 4.8M6.6-3.2C7-1.4 7 1.4 6.6 3.2",
+}
+
+// fossil lies in the deepest old band that can hold it.
+func (s *scene) fossil(l model.Landmark) {
+	x, drop := s.beside(l.Column), s.drop[l.Column]
+	best, low, high := 0, 0.0, 0.0
+	for k, band := range s.p.Strata {
+		a, b := s.horizon(k, x, 0), s.horizon(k+1, x, 0)
+		if high > low && band.Era >= model.EraYoungSandstone {
 			break
 		}
-		fits := true
-		sin, cos := math.Sincos(f.angle)
-		for i := range 16 {
-			v, u := math.Sincos(float64(i) * math.Pi / 8)
-			px, py := f.x+u*f.rx*cos-v*f.ry*sin, f.y+u*f.rx*sin+v*f.ry*cos
-			if py < s.at(k+1, px)+margin || py > s.at(k, px)-margin {
-				fits = false
-				break
-			}
+		if b-a > high-low {
+			best, low, high = k, a, b
 		}
-		if fits {
-			return f
+		if b-a >= 14 {
+			break
 		}
-		f.rx, f.ry = f.rx*.94, f.ry*.94
 	}
-	return f
+	size, body := 26.0, ammonite
+	if l.Trilobite {
+		size, body = 21, trilobite
+	}
+	size = max(9, min(size, high-low-3, .42*s.cellW))
+	host := s.colors[best]
+	ink := "#2B2118"
+	if luminance(host) < .3 {
+		ink = s.t.fossil
+	}
+	scale := size / 17
+	s.blocked = append(s.blocked, span{x - size*.6, x + size*.6})
+	s.write(`<g transform="translate(%.1f %.1f) scale(%.2f)" fill="none" stroke-linecap="round"><path d="%s" fill="#000" fill-opacity=".35" transform="translate(-.8-.9)"/><path d="%s" fill="%s"/><path d="%s%s" stroke="%s" stroke-width="%.2f"/></g>`,
+		x, drop-max(low+2+size/2, min((low+high)/2, low+18)), scale, body[0], body[0], mix(host, ink, .22), body[0], body[1], mix(host, ink, .85), .85/math.Sqrt(scale))
 }
 
-// surveyRig stands on two legs cut to the slope and drills to Bedrock.
-func (s *scene) surveyRig(x float64) {
-	const legs, height = 8., 25.
-	l, _ := s.surfacePointAndSlope(x - legs)
-	r, _ := s.surfacePointAndSlope(x + legs)
-	apex := min(l.y, r.y) - height
-	brace := func(f float64) string {
-		y := func(p point) float64 { return p.y + (apex-p.y)*f }
-		w := legs + (1.6-legs)*f
-		return fmt.Sprintf("M%.1f %.1fL%.1f %.1f", x-w, y(l), x+w, y(r))
-	}
-	deck := s.ground(x)
-	end := (s.at(1, x) + s.bottom) / 2
-	var ticks strings.Builder
-	for i, y := 1, deck+11; y < end-3; i, y = i+1, y+11 {
-		w := 3.2
-		if i%3 == 0 {
-			w = 5.4
-		}
-		fmt.Fprintf(&ticks, "M%.1f %.1fh%.1f", x+1, y, w)
-	}
-	s.add(underground, model.LandmarkSurveyRig, `<path d="M%.1f %.1fV%.1f" stroke="%s" stroke-width="2"/><path d="M%.1f %.1fV%.1f" stroke="%s" stroke-width=".8"/><path d="%s" stroke="%s" stroke-width=".7" stroke-opacity=".7"/><path d="M%.1f %.1fl1.8 3.4 1.8-3.4Z" fill="%s"/>`,
-		x, deck, end-3, s.ink.dike, x, deck, end-3, blend(s.fossilStroke, s.ink.dike, .35), ticks.String(), s.fossilStroke, x-1.8, end-3, s.accent)
-	s.reserve(x-4, deck, x+9, s.bottom)
-	s.add(surface, model.LandmarkSurveyRig, `<path d="M%.1f %.1fL%.1f %.1fH%.1fL%.1f %.1f" fill="none" stroke="%s" stroke-width="1.2" stroke-linejoin="round"/><path d="%s%s%s" stroke="%s" stroke-width=".8"/><path d="M%.1f %.1fV%.1f" stroke="%s" stroke-width="1"/><circle cx="%.1f" cy="%.1f" r="1.9" fill="%s"/>`,
-		l.x, l.y+1, x-1.6, apex, x+1.6, r.x, r.y+1, s.text, brace(.22), brace(.48), brace(.74), s.text, x, apex, deck, s.accent, x, apex-1.5, s.accent)
+// cornerstone carries the year of the oldest surviving line.
+func (s *scene) cornerstone(column int) {
+	const w, h, out, foot = 23.0, 15.0, 7.0, 1.0
+	x, drop := s.beside(column), s.drop[column]
+	s.blocked = append(s.blocked, span{x - w/2 - 4, x + w/2 + 7})
+	front, top, side, ink := s.t.pick("#F4EEDF", "#C9CFD6"), s.t.pick("#FFFDF4", "#EEF2F6"), s.t.pick("#B7A98F", "#7F8994"), s.t.pick("#5E5140", "#2A3038")
+	at := func(x, y, z float64) point { return s.at(x, z, y, drop) }
+	l, r := x-w/2, x+w/2
+	s.face(shade(s.colors[0], .55), at(l-2, 0, 0), at(r+2, 0, 0), at(r+2, foot+h+2, 0), at(l-2, foot+h+2, 0))
+	s.face(front, at(l, foot, -out), at(r, foot, -out), at(r, foot+h, -out), at(l, foot+h, -out))
+	s.face(top, at(l, foot+h, -out), at(r, foot+h, -out), at(r, foot+h, 0), at(l, foot+h, 0))
+	s.face(side, at(r, foot, -out), at(r, foot, 0), at(r, foot+h, 0), at(r, foot+h, -out))
+	p := at(x, foot, -out)
+	s.write(`<g transform="matrix(%.4f %.4f 0 1 %.1f %.1f)"><path fill="none" stroke="%s" stroke-width=".8" d="M-10-1.5h20v-12h-20z"/><text y="-4.8" text-anchor="middle" font-size="7.6" font-weight="700" fill="%s">%d</text></g>`,
+		xx, xy, p.x, p.y, ink, ink, s.p.Columns[column].Oldest.Date.UTC().Year())
 }
 
-func (s *scene) pineGrove(x float64, seed int) {
-	spots := [...]struct{ dx, size float64 }{{-6, 1.1}, {7, .95}, {-16, .78}, {15, 1.12}, {24, .74}}
-	mirror := 1 - 2*float64(seed%2)
+// terraces builds the sinter cone and pools of the Geyser.
+func (s *scene) terraces(x, z, rim float64) {
+	lit, dark, shore, pool, water := s.t.pick("#F3E6CF", "#D9C9B0"), s.t.pick("#B89C7C", "#7A6553"), s.t.pick("#E8923C", "#D9772E"), s.t.pick("#F7D25C", "#E9BE4A"), s.t.pick("#4FC3E8", "#3FB4E0")
+	step, drop := rim-10, s.drop[s.column(x)]
+	spot := func(radius, y, a float64) point {
+		return s.at(x+radius*math.Cos(a), z+radius*math.Sin(a), y, drop)
+	}
+	skirt := func(r1, r2, y2 float64, y1 func(a float64) float64) {
+		facing(14, false, func(a, b, nx, nz float64) {
+			s.face(mix(dark, lit, max(0, min(1, .55-.55*nx-.35*nz))), spot(r1, y1(a), a), spot(r1, y1(b), b), spot(r2, y2, b), spot(r2, y2, a))
+		})
+	}
+	skirt(ventFoot, 19, step, func(a float64) float64 {
+		return min(rim-13, s.height(x+ventFoot*math.Cos(a), z+ventFoot*math.Sin(a))-1)
+	})
+	s.face(shore, s.ring(x, z, step, 19, drop, 14)...)
+	s.face(pool, s.ring(x, z, step, 16, drop, 14)...)
+	skirt(13, 7, rim, func(float64) float64 { return step })
+	s.face(dark, s.ring(x, z, rim, 7, drop, 14)...)
+	s.face(water, s.ring(x, z, rim-.4, 5.2, drop, 14)...)
+}
+
+// eruption is the water jet and steam above the Geyser.
+func (s *scene) eruption(x, z, rim float64) {
+	p, water := s.at(x, z, rim, s.drop[s.column(x)]), s.t.pick("#D8F3FC", "#BFE9FA")
+	s.write(`<path fill="%s" d="M%.1f %.1fq1.6-16 .2-27q2.4-4 4.8 0q-1.4 11 .2 27z"/><path fill="none" stroke="%s" stroke-width="1.6" stroke-linecap="round" d="M%.1f %.1fq-9-7-13 8m13-8q9-7 13 8m-13 0q-6-6-9 7m9-7q6-6 9 7"/>`, water, p.x-2.6, p.y, water, p.x, p.y-24)
+	s.write(`<g fill="url(#%ssteam)" clip-path="url(#%sframe)">`, s.id, s.id)
+	for _, c := range [][3]float64{{0, 31, 10}, {-7, 40, 11}, {7, 43, 12}, {1, 54, 14}, {14, 60, 13}, {24, 71, 14}, {35, 82, 11}} {
+		s.write(`<ellipse cx="%.0f" cy="%.0f" rx="%.0f" ry="%.0f"/>`, p.x+c[0], p.y-c[1], c[2], c[2]*.74)
+	}
+	s.write(`</g><path fill="none" stroke="#fff" stroke-opacity=".85" stroke-width="1.4" stroke-linecap="round" clip-path="url(#%sframe)" d="M%.0f %.0fq-6-8 1-14t2-13M%.0f %.0fq7-8 1-15t9-16"/>`, s.id, p.x-6, p.y-38, p.x+5, p.y-40)
+}
+
+func (s *scene) surveyFlag(x, z float64) {
+	p, red := s.surfacePoint(x, z), s.t.pick("#E5482D", "#FF6B4A")
+	s.write(`<g transform="translate(%.1f %.1f)"><path fill="#000" fill-opacity=".25" d="M-5 1a5 2 0 1 0 10 0a5 2 0 1 0-10 0z"/><path stroke="#5B4A3A" stroke-linecap="round" d="M0-11l-5 12M0-11l5 11"/><path d="M0 1V-34" stroke="%s" stroke-width="2.6"/><path d="M0 1V-34" stroke="#fff" stroke-width="1.5"/><path d="M0 1V-34" stroke="%s" stroke-width="1.5" stroke-dasharray="4 4"/><path d="M1.3-34l19 6.5-19 6.5z" fill="%s"/><path d="M1.3-27.5h19l-19 6.5z" fill="%s"/><circle cy="-35" r="2" fill="#FFD75A" stroke="%s" stroke-width=".7"/></g>`,
+		p.x, p.y, s.t.text, red, red, mix(red, "#000000", .25), s.t.text)
+}
+
+// focalDefs holds the textures the focal Landmarks of this chart need.
+func (s *scene) focalDefs() string {
 	var b strings.Builder
-	for i, p := range spots[:s.cal.trees] {
-		tx := x + mirror*p.dx*min(1, s.step/80)
-		root, angle := s.surfacePointAndSlope(tx)
-		light, dark := s.treeLight, s.treeDark
-		if i%2 == 1 {
-			light, dark = blend(s.treeLight, s.treeDark, .45), blend(s.treeDark, "#000000", .12)
+	radial := func(name string, stops ...string) {
+		fmt.Fprintf(&b, `<radialGradient id="%s%s">%s</radialGradient>`, s.id, name, strings.Join(stops, ""))
+	}
+	for _, l := range s.p.Landmarks {
+		switch l.Kind {
+		case model.LandmarkMagmaChamber:
+			smoke := s.t.pick("#4a4040", "#8a6f6c")
+			radial("melt", stop(0, s.t.glow, .95), stop(.5, s.t.lava, .5), stop(1, s.t.lava, 0))
+			radial("smoke", stop(0, smoke, .55), stop(1, smoke, 0))
+			fmt.Fprintf(&b, `<pattern id="%sscoria" width="13" height="11" patternUnits="userSpaceOnUse"><g fill="none" stroke-linecap="round" stroke="%s"><path d="M2 2.4l.7.2M6.8 1.3h.1M10.6 3.7l.6-.4M4.6 5.5h.1M8.3 6.9l.8.3M1.3 8.1l.4-.5M11.8 8.9h.1M5.7 9.6l.7-.2"/><path d="M3 3.5l.5.1M7.6 2.2h.1M11.3 4.6h.1M5.3 6.4l.4.1M9.4 8.1h.1" stroke="%s" stroke-width=".7"/></g></pattern>`, s.id, s.t.dike, mix(s.t.basalt, "#ffffff", .5))
+		case model.LandmarkGeyser:
+			radial("steam", stop(0, s.t.pick("#FFFFFF", "#E9F6FF"), .95), stop(.55, s.t.pick("#E4F1F6", "#A9C4D6"), .6), stop(1, s.t.pick("#E4F1F6", "#A9C4D6"), 0))
 		}
-		lift := min(4, 3.4*math.Abs(math.Tan(angle))) // keep the skirt off an uphill bank
-		lean := angle * 180 / math.Pi * .12
-		fmt.Fprintf(&b, `<g transform="translate(%.1f %.1f) rotate(%.1f) scale(%.2f)"><path d="M-.9 1.1L-.6 %.1fH.6L.9 1.1Z" fill="%s"/><g transform="translate(0 %.1f)"><path d="M0-18L3-12.4H1.9L4.4-7.6H2.8L5.6-2H-5.6L-2.8-7.6H-4.4L-1.9-12.4H-3Z" fill="%s"/><path d="M0-18L3-12.4H1.9L4.4-7.6H2.8L5.6-2H0Z" fill="%s"/></g></g>`,
-			root.x, root.y, lean, p.size, -4-lift, s.ink.bark, -lift, dark, light)
 	}
-	s.add(surface, model.LandmarkPineGrove, "%s", b.String())
-}
-
-// glacier drapes ice over the ridge. Its underside is the ground itself.
-func (s *scene) glacier(x float64) {
-	w := min(.4*s.step, 42.)
-	crest := [...]struct{ u, h float64 }{{-1, 0}, {-.78, 4.5}, {-.52, 13}, {-.3, 10}, {.02, 21}, {.26, 12.5}, {.46, 15}, {.74, 5}, {1, 0}}
-	pt := func(u, h float64) point {
-		px := min(max(x+u*w, s.left), s.right)
-		return point{px, s.ground(px) - h}
-	}
-	under := s.along(pt(1, 0).x, pt(-1, 0).x, 0, 10)
-	var top []point
-	for _, c := range crest {
-		top = append(top, pt(c.u, c.h))
-	}
-	outline := poly("M", top...) + smooth("L", under, false) + "Z"
-	facet := func(color string, opacity float64, ps ...point) string {
-		return fmt.Sprintf(`<path d="%sZ" fill="%s" fill-opacity="%g"/>`, poly("M", ps...), color, opacity)
-	}
-	body := fmt.Sprintf(`<path d="%s" fill="%s"/>`, outline, s.ice)
-	body += facet(s.ink.iceLight, .95, pt(-.52, 13), pt(-.3, 10), pt(-.42, 5), pt(-.66, 3), pt(-.78, 4.5))
-	body += facet(s.ink.iceLight, .95, pt(.02, 21), pt(-.3, 10), pt(-.2, 5), pt(-.04, 9), pt(.08, 5.5))
-	body += facet(s.ink.iceShade, .55, pt(.02, 21), pt(.26, 12.5), pt(.3, 0), pt(.12, 0), pt(.08, 5.5))
-	body += facet(s.ink.iceLight, .7, pt(.46, 15), pt(.26, 12.5), pt(.34, 6), pt(.48, 8))
-	body += facet(s.ink.iceShade, .45, pt(.46, 15), pt(.74, 5), pt(.7, 0), pt(.54, 0), pt(.48, 8))
-	body += facet(s.ink.iceShade, .35, pt(-.3, 10), pt(-.2, 5), pt(-.24, 0), pt(-.4, 0), pt(-.42, 5))
-	body += fmt.Sprintf(`<path d="%s" fill="none" stroke="%s" stroke-width=".8" stroke-linejoin="round"/>`, outline, s.ink.iceShade)
-	s.add(surface, model.LandmarkGlacier, "%s", body)
-	// Frost over the groundline keeps the ice and the ridge in one piece.
-	s.add(crater, model.LandmarkGlacier, `<path d="%s" fill="none" stroke="%s" stroke-width="%g" stroke-linecap="round"/>`, smooth("M", s.along(pt(-.95, 0).x, pt(.95, 0).x, 0, 10), false), s.ink.iceShade, s.groundWidth)
-}
-
-func (s *scene) cloud(x float64) {
-	y := max(s.ground(x)-56, s.top+52) // below the legend pill
-	puff := "M-17 0C-21-.2-21.5-6-16.5-6.6C-16.5-11.6-9.5-13.4-7-9.6C-4.6-16 5.4-16 7.4-9.4C11-12 16-9.6 15.4-5.4C20-5.4 20.4-.2 16.4 0Z"
-	s.add(sky, model.LandmarkCloud, `<g fill="url(#%scloud)" stroke="%s" stroke-width=".7" stroke-opacity=".5"><path d="%s" transform="translate(%.1f %.1f)"/><path d="%s" transform="translate(%.1f %.1f) scale(.55)" opacity=".75"/></g>`,
-		s.id, s.border, puff, x-5, y, puff, x+25, y-9)
+	return b.String()
 }

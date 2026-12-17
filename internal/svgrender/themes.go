@@ -8,178 +8,176 @@ import (
 	"github.com/hashi-yu/git-strata/internal/model"
 )
 
+// material colours the faceted ground: low flats, hot or high ground, bare rock.
+type material struct{ low, high, rock, ice string }
+
+type mood struct {
+	sky           [3]string // zenith to horizon
+	haze          [2]string // far and near backdrop ridges
+	accent, crust string
+	ground        material
+}
+
 type theme struct {
-	bg             string
-	panelBg        string
-	skyTop         string
-	skyBottom      string
-	text           string
-	muted          string
-	border         string
-	contour        string
-	accent         string
-	lava           string
-	lavaGlow       string
-	smoke          string
-	treeDark       string
-	treeLight      string
-	fossilStroke   string
-	cloudFill      string
-	ice            string
-	groundline     string
-	groundWidth    float64
-	contourOpacity float64
-	palette        [8]int
+	night                         bool
+	bg, panel, border             string
+	text, muted                   string
+	lava, glow, hot, basalt, dike string
+	fossil, plinth, shadow        string
+	contact                       float64 // opacity of the lines between Strata
+	tone                          float64 // lightness swing between Ribbons; more would reach another era's colour
+	bands                         [model.EraCount]string
+	moods                         map[model.Biome]mood
+}
+
+// pick returns the colour for daylight or night scenery.
+func (t theme) pick(day, night string) string {
+	if t.night {
+		return night
+	}
+	return day
 }
 
 var themes = map[model.ThemeName]theme{
 	model.ThemeEarth: {
-		bg:             "#F7F3EA",
-		panelBg:        "#EFE8D8",
-		skyTop:         "#DCE7EE",
-		skyBottom:      "#F5EFE2",
-		text:           "#2B2118",
-		muted:          "#6E5D4F",
-		border:         "#D6C8B2",
-		contour:        "#2B2118",
-		contourOpacity: 0.3,
-		accent:         "#B5421C",
-		lava:           "#E85D2A",
-		lavaGlow:       "#FF9E44",
-		smoke:          "#78716C",
-		treeDark:       "#3F6238",
-		treeLight:      "#5C824D",
-		fossilStroke:   "#F4EBD9",
-		cloudFill:      "#FFFFFF",
-		ice:            "#A8C6D4",
-		groundline:     "#566E3D",
-		groundWidth:    2.4,
-		palette:        [8]int{0x32373E, 0x4F443F, 0x7A4F3A, 0xA85D3B, 0xC97F49, 0xDFA465, 0xE8C589, 0xB9C48B},
+		bg: "#F7F3EA", panel: "#EFE8D8", border: "#D6C8B2", text: "#2B2118", muted: "#6E5D4F",
+		lava: "#E85D2A", glow: "#FFB04E", hot: "#FFE9A8", basalt: "#54464A", dike: "#1F1A1D",
+		fossil: "#E9DFCC", plinth: "#8C7B68", shadow: "#5B4636", contact: .28, tone: .11,
+		bands: [model.EraCount]string{"#32373E", "#5E483A", "#96522F", "#CF8549", "#EBC67C", "#C6CF7C"},
+		moods: map[model.Biome]mood{
+			model.BiomeVolcanic:  {[3]string{"#A98A86", "#DDAE92", "#F6D9B0"}, [2]string{"#C39A8C", "#A67C74"}, "#B5301C", "#3E3532", material{low: "#86855A", high: "#5E504B", rock: "#4B403E"}},
+			model.BiomeTemperate: {[3]string{"#8FC3EA", "#C4E1F3", "#EAF4EF"}, [2]string{"#A9CCD2", "#86B5AC"}, "#2F6B3A", "#3F6B2E", material{low: "#94C560", high: "#5F9F49", rock: "#8C9066"}},
+			model.BiomeAlpine:    {[3]string{"#6F9FD3", "#A9C9E8", "#E6F0F8"}, [2]string{"#B3C8DF", "#8FACCB"}, "#2B5C94", "#5B6672", material{low: "#93A77C", high: "#F6FAFD", rock: "#848E9B", ice: "#BFE1EE"}},
+			model.BiomeArid:      {[3]string{"#E9A45F", "#F5C88B", "#FBE6BE"}, [2]string{"#E3AC7B", "#CF8A5C"}, "#A8481C", "#8A4B27", material{low: "#E2A968", high: "#D9945A", rock: "#B9683A"}},
+			model.BiomeMeadow:    {[3]string{"#8ED3F7", "#CBECFA", "#FFF8D6"}, [2]string{"#BFE3B4", "#9BD08A"}, "#3E8E2F", "#5BA03A", material{low: "#A6D95E", high: "#8ACB4B", rock: "#86BE52"}},
+		},
 	},
 	model.ThemeObsidian: {
-		bg:             "#0D1117",
-		panelBg:        "#161B22",
-		skyTop:         "#0A101B",
-		skyBottom:      "#131A26",
-		text:           "#E6EDF3",
-		muted:          "#8B949E",
-		border:         "#30363D",
-		contour:        "#E6EDF3",
-		contourOpacity: 0.22,
-		accent:         "#F0883E",
-		lava:           "#FF5A26",
-		lavaGlow:       "#FFB84D",
-		smoke:          "#8B949E",
-		treeDark:       "#2E6F5E",
-		treeLight:      "#4EA88F",
-		fossilStroke:   "#D2DFEE",
-		cloudFill:      "#303A4A",
-		ice:            "#7FA6C9",
-		groundline:     "#F0883E",
-		groundWidth:    2.0,
-		palette:        [8]int{0x1E2430, 0x273549, 0x244C5A, 0x2D6A6A, 0x7A5638, 0xB86431, 0xE08E45, 0xF2C166},
+		night: true,
+		bg:    "#0D1117", panel: "#161B22", border: "#30363D", text: "#E6EDF3", muted: "#9AA5B1",
+		lava: "#FF5A26", glow: "#FFB84D", hot: "#FFF0B8", basalt: "#4A3D42", dike: "#0B080A",
+		fossil: "#D2DFEE", plinth: "#3A414C", shadow: "#000000", contact: .28, tone: .088,
+		bands: [model.EraCount]string{"#232B3A", "#2B4F6E", "#2E7474", "#B4602F", "#E5A34B", "#DDDF7C"},
+		moods: map[model.Biome]mood{
+			model.BiomeVolcanic:  {[3]string{"#150B10", "#3A1518", "#6A281C"}, [2]string{"#4A1D1C", "#2F1317"}, "#FF6B3A", "#F0653A", material{low: "#555338", high: "#43363A", rock: "#2E2529"}},
+			model.BiomeTemperate: {[3]string{"#071427", "#0E2A45", "#1B4B5E"}, [2]string{"#1C4757", "#143744"}, "#5FD08A", "#6FCB8A", material{low: "#4F8F4E", high: "#2F6E48", rock: "#47604E"}},
+			model.BiomeAlpine:    {[3]string{"#0B1037", "#1D2C66", "#4A68A6"}, [2]string{"#3B5294", "#293C78"}, "#8FB8FF", "#C9D8F0", material{low: "#49685F", high: "#CFDDF2", rock: "#56647F", ice: "#6FB4DE"}},
+			model.BiomeArid:      {[3]string{"#1B1030", "#5A2A3E", "#B45C38"}, [2]string{"#7E3B3A", "#4E2430"}, "#FFA35C", "#E79A5C", material{low: "#B8703F", high: "#A66036", rock: "#74392A"}},
+			model.BiomeMeadow:    {[3]string{"#10304E", "#2B6C86", "#E3B778"}, [2]string{"#3F7F72", "#2E6658"}, "#9BE36A", "#A8E070", material{low: "#6DB04C", high: "#529A48", rock: "#4C8A44"}},
+		},
 	},
 	model.ThemeAtlas: {
-		bg:             "#FFFFFF",
-		panelBg:        "#F3F4F6",
-		skyTop:         "#EEF4FA",
-		skyBottom:      "#FFFFFF",
-		text:           "#111827",
-		muted:          "#4B5563",
-		border:         "#9CA3AF",
-		contour:        "#111827",
-		contourOpacity: 0.68,
-		accent:         "#1D4ED8",
-		lava:           "#DC2626",
-		lavaGlow:       "#F97316",
-		smoke:          "#6B7280",
-		treeDark:       "#2F5D50",
-		treeLight:      "#4C8472",
-		fossilStroke:   "#F9FAFB",
-		cloudFill:      "#E5ECF4",
-		ice:            "#A3BFDA",
-		groundline:     "#1D4ED8",
-		groundWidth:    2.0,
-		palette:        [8]int{0x1F2937, 0x334E68, 0x486581, 0x627D98, 0xC07A4B, 0xD9A05B, 0xE9C98E, 0xDDE5D7},
+		bg: "#FFFFFF", panel: "#F6F8FA", border: "#C9D1D9", text: "#1B2530", muted: "#56636F",
+		lava: "#D9532C", glow: "#F3A24F", hot: "#FFEDB8", basalt: "#7D7276", dike: "#2C2A30",
+		fossil: "#FFFFFF", plinth: "#8D97A1", shadow: "#8593A0", contact: .5, tone: .08,
+		bands: [model.EraCount]string{"#55667F", "#7F9CB9", "#8DBDBB", "#DB9468", "#F2D28C", "#C9D78F"},
+		moods: map[model.Biome]mood{
+			model.BiomeVolcanic:  {[3]string{"#EFDFD9", "#F8EEE9", "#FFFFFF"}, [2]string{"#E3CFC8", "#D3B9B0"}, "#A63A1E", "#3A3A40", material{low: "#C6C2A0", high: "#A39894", rock: "#8A807C"}},
+			model.BiomeTemperate: {[3]string{"#D5E7F1", "#EBF4F8", "#FFFFFF"}, [2]string{"#D3E2E4", "#BCD3D0"}, "#2C6E49", "#3C6E47", material{low: "#C5DDA4", high: "#93BE86", rock: "#B8B79E"}},
+			model.BiomeAlpine:    {[3]string{"#CFDEED", "#E7EFF7", "#FFFFFF"}, [2]string{"#CDD9E6", "#B4C6D9"}, "#2A5D8F", "#4E5D6C", material{low: "#C0CFAE", high: "#F7FAFD", rock: "#A9B2BD", ice: "#C6E4F0"}},
+			model.BiomeArid:      {[3]string{"#F4DFC5", "#FAF0E1", "#FFFFFF"}, [2]string{"#EBD0B2", "#DDB894"}, "#9A4A1E", "#7E4B2C", material{low: "#EBCB9E", high: "#E0B684", rock: "#C99468"}},
+			model.BiomeMeadow:    {[3]string{"#CDEAF7", "#E8F6FB", "#FFFFFF"}, [2]string{"#D3EBCB", "#B9DDAE"}, "#3B8132", "#55943E", material{low: "#CBE79E", high: "#B0D982", rock: "#A9CE88"}},
+		},
 	},
 }
 
-const darkInk = "#1F2937"
+type rgb [3]float64
 
-func (t theme) colors(i, n int) (string, string) {
-	x := float64(i*7) / float64(max(1, n-1))
-	j := min(int(x), 6)
-	channel := func(shift int) int {
-		a, b := t.palette[j]>>shift&255, t.palette[j+1]>>shift&255
-		return a + int(math.Round(float64(b-a)*(x-float64(j))))
+func parse(c string) rgb {
+	n, _ := strconv.ParseUint(c[1:], 16, 32)
+	return rgb{float64(n >> 16), float64(n >> 8 & 255), float64(n & 255)}
+}
+
+func (c rgb) String() string {
+	var v [3]int
+	for i, x := range c {
+		v[i] = int(math.Round(min(255, max(0, x))))
 	}
-	r, g, b := channel(16), channel(8), channel(0)
-	ink := darkInk
-	if 299*r+587*g+114*b < 145000 {
-		ink = "#F9FAFB"
+	return fmt.Sprintf("#%02x%02x%02x", v[0], v[1], v[2])
+}
+
+func mix(a, b string, f float64) string {
+	x, y := parse(a), parse(b)
+	for i := range x {
+		x[i] += (y[i] - x[i]) * f
 	}
-	return fmt.Sprintf("#%02X%02X%02X", r, g, b), ink
+	return x.String()
 }
 
-// blend mixes two #RRGGBB colors; f is the share of b.
-func blend(a, b string, f float64) string {
-	x, _ := strconv.ParseInt(a[1:], 16, 32)
-	y, _ := strconv.ParseInt(b[1:], 16, 32)
-	var out int64
-	for shift := 16; shift >= 0; shift -= 8 {
-		p, q := float64(x>>shift&255), float64(y>>shift&255)
-		out = out<<8 | int64(math.Round(p+(q-p)*f))
+// shade darkens below 1 and lightens above it.
+func shade(c string, f float64) string {
+	if f <= 1 {
+		return mix("#000000", c, f)
 	}
-	return fmt.Sprintf("#%06X", out)
+	return mix(c, "#ffffff", min(1, (f-1)*1.6))
 }
 
-// tones are Landmark colors mixed from the theme, so rock, wood and ice stay in
-// the same family as the Strata they touch.
-type tones struct {
-	basalt, dike, seam, bark, iceLight, iceShade string
+func luminance(c string) float64 {
+	v := parse(c)
+	return .2126*math.Pow(v[0]/255, 2.2) + .7152*math.Pow(v[1]/255, 2.2) + .0722*math.Pow(v[2]/255, 2.2)
 }
 
-func (t theme) tones() tones {
-	hex := func(i int) string { return fmt.Sprintf("#%06X", t.palette[i]) }
-	return tones{
-		basalt:   blend(hex(1), hex(2), .15),
-		dike:     blend(hex(0), "#000000", .3),
-		seam:     blend(blend(hex(0), "#000000", .3), t.lava, .2),
-		bark:     blend(hex(1), hex(2), .6),
-		iceLight: blend(t.ice, "#FFFFFF", .72),
-		iceShade: blend(t.ice, hex(1), .35),
+// toLab and fromLab convert to OKLab, where equal steps look equal in every hue.
+func toLab(c string) (l, a, b float64) {
+	v := parse(c)
+	for i, x := range v {
+		if x /= 255; x <= .04045 {
+			v[i] = x / 12.92
+		} else {
+			v[i] = math.Pow((x+.055)/1.055, 2.4)
+		}
 	}
+	p := math.Cbrt(.4122214708*v[0] + .5363325363*v[1] + .0514459929*v[2])
+	q := math.Cbrt(.2119034982*v[0] + .6806995451*v[1] + .1073969566*v[2])
+	r := math.Cbrt(.0883024619*v[0] + .2817188376*v[1] + .6299787005*v[2])
+	return .2104542553*p + .7936177850*q - .0040720468*r, 1.9779984951*p - 2.4285922050*q + .4505937099*r, .0259040371*p + .7827717662*q - .8086757660*r
 }
 
-func stop(offset int, color string, opacity float64) string {
-	return fmt.Sprintf(`<stop offset="%d%%" stop-color="%s" stop-opacity="%g"/>`, offset, color, opacity)
+func fromLab(l, a, b float64) string {
+	cube := func(x float64) float64 { return x * x * x }
+	p, q, r := cube(l+.3963377774*a+.2158037573*b), cube(l-.1055613458*a-.0638541728*b), cube(l-.0894841775*a-1.2914855480*b)
+	v := rgb{4.0767416621*p - 3.3077115913*q + .2309699292*r, -1.2684380046*p + 2.6097574011*q - .3413193965*r, -.0041960863*p - .7034186147*q + 1.7076147010*r}
+	for i, x := range v {
+		if x <= .0031308 {
+			v[i] = 255 * 12.92 * x
+		} else {
+			v[i] = 255 * (1.055*math.Pow(x, 1/2.4) - .055)
+		}
+	}
+	return v.String()
 }
 
-func (t theme) defs(id string) string {
-	basalt := t.tones().basalt
-	return `<defs>` +
-		`<linearGradient id="` + id + `sky" x1="0" y1="0" x2="0" y2="1">` + stop(0, t.skyTop, 1) + stop(100, t.skyBottom, 1) + `</linearGradient>` +
-		`<radialGradient id="` + id + `magma">` + stop(0, t.lavaGlow, .9) + stop(45, t.lava, .5) + stop(100, t.lava, 0) + `</radialGradient>` +
-		`<linearGradient id="` + id + `flank">` + stop(0, basalt, 0) + stop(24, basalt, 1) + stop(76, basalt, 1) + stop(100, basalt, 0) + `</linearGradient>` +
-		`<radialGradient id="` + id + `smoke">` + stop(0, t.smoke, .4) + stop(55, t.smoke, .24) + stop(100, t.smoke, 0) + `</radialGradient>` +
-		`<linearGradient id="` + id + `cloud" x1="0" y1="0" x2="0" y2="1">` + stop(0, t.cloudFill, .95) + stop(100, t.cloudFill, .25) + `</linearGradient>` +
-		fmt.Sprintf(`<pattern id="%[1]sbedrock" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(35)"><path d="M0 6H12M6 0V12" stroke="%[2]s" stroke-opacity=".16" stroke-width=".9"/></pattern>`+
-			`<pattern id="%[1]ssandstone" width="14" height="10" patternUnits="userSpaceOnUse"><g fill="%[2]s"><circle cx="3" cy="3" r=".8" fill-opacity=".16"/><circle cx="10" cy="7" r=".7" fill-opacity=".14"/><circle cx="7" cy="2" r=".6" fill-opacity=".11"/></g></pattern>`+
-			`<pattern id="%[1]sshale" width="16" height="6" patternUnits="userSpaceOnUse"><g stroke="%[2]s"><path d="M1 3H9" stroke-opacity=".15" stroke-width=".8"/><path d="M12 5H15" stroke-opacity=".12" stroke-width=".7"/></g></pattern>`, id, t.contour) + `</defs>`
-}
-
-// volcanoDefs are only worth their bytes in charts that draw Landmarks.
-func (t theme) volcanoDefs(id string) string {
-	ink := t.tones()
-	basalt, hot := ink.basalt, blend(t.lavaGlow, "#FFFFFF", .6)
-	return `<defs>` +
-		// The far crater wall is lit from below, the cone from the west.
-		`<linearGradient id="` + id + `wall" x1="0" y1="0" x2="0" y2="1">` + stop(0, blend(basalt, t.lava, .12), 1) + stop(35, blend(ink.dike, t.lava, .3), 1) + stop(62, blend(ink.dike, t.lava, .75), 1) + stop(100, t.lavaGlow, 1) + `</linearGradient>` +
-		`<linearGradient id="` + id + `cone">` + stop(0, blend(basalt, "#FFFFFF", .2), 1) + stop(44, blend(basalt, "#FFFFFF", .13), 1) + stop(54, blend(basalt, ink.dike, .4), 1) + stop(100, blend(basalt, ink.dike, .58), 1) + `</linearGradient>` +
-		// Lava cools from the lake down the tongue. The conduit core is hottest at both ends.
-		`<linearGradient id="` + id + `melt" x1="0" y1="0" x2="0" y2="1">` + stop(0, hot, 1) + stop(40, t.lavaGlow, 1) + stop(100, t.lava, 1) + `</linearGradient>` +
-		`<linearGradient id="` + id + `tongue">` + stop(0, hot, 1) + stop(28, t.lavaGlow, 1) + stop(60, t.lava, 1) + stop(100, blend(t.lava, ink.dike, .5), 1) + `</linearGradient>` +
-		`<linearGradient id="` + id + `heat" x1="0" y1="0" x2="0" y2="1">` + stop(0, t.lavaGlow, 0) + stop(9, t.lavaGlow, .8) + stop(35, t.lavaGlow, .4) + stop(65, t.lavaGlow, .55) + stop(100, t.lavaGlow, .9) + `</linearGradient>` +
-		// Pores and flecks come from basalt, not contour, which is pale in dark themes.
-		fmt.Sprintf(`<pattern id="%sscoria" width="13" height="11" patternUnits="userSpaceOnUse"><g fill="none" stroke-linecap="round"><path d="M2 2.4l.7.2M6.8 1.3h.1M10.6 3.7l.6-.4M4.6 5.5h.1M8.3 6.9l.8.3M1.3 8.1l.4-.5M11.8 8.9h.1M5.7 9.6l.7-.2" stroke="%[2]s" stroke-opacity=".8"/><path d="M3 3.5l.5.1M7.6 2.2h.1M11.3 4.6h.1M5.3 6.4l.4.1M9.4 8.1h.1M2.1 9.1h.1" stroke="%[3]s" stroke-width=".7" stroke-opacity=".6"/><path d="M6.2 3.4l1.3.9 1.2-.2M.6 5.6l1.3.6" stroke="%[2]s" stroke-width=".5" stroke-opacity=".7"/></g></pattern></defs>`, id, ink.dike, blend(basalt, "#FFFFFF", .55))
+// bandColor varies an era's colour over its bands: alternating steps for
+// Ribbons, a quiet gradient for the unlabelled bedding of mature repositories.
+func (t theme) bandColor(b model.StratumBand) string {
+	base := t.bands[b.Era]
+	if b.Of < 2 {
+		return base
+	}
+	u := 2*float64(b.Index)/float64(b.Of-1) - 1 // -1 oldest, 1 youngest
+	if !b.Ribbon {
+		if u > 0 {
+			return mix(base, "#ffffff", .13*u)
+		}
+		return mix(base, "#000000", -.15*u)
+	}
+	step := -1.0
+	if (b.Of-1-b.Index)%2 == 0 {
+		step = 1
+	}
+	drift := 0.0 // hue turns from ochre to fresh green as Ribbons get younger
+	switch {
+	case b.Era == model.EraTopsoil && u > 0:
+		drift = 13 * u
+	case b.Era == model.EraTopsoil:
+		drift = -4 * u
+	case u > 0:
+		drift = 6 * u
+	default:
+		drift = -u
+	}
+	l, x, y := toLab(base)
+	chroma, hue := math.Hypot(x, y), math.Atan2(y, x)+drift*math.Pi/180
+	l = min(l, .95/(1+t.tone)) * (1 + t.tone*(.45*u+.55*step))
+	return fromLab(l, chroma*math.Cos(hue), chroma*math.Sin(hue))
 }

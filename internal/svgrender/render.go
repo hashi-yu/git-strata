@@ -1,14 +1,23 @@
+// Package svgrender draws a ChartPlan as a faceted isometric diorama. The same
+// plan always gives the same bytes.
 package svgrender
 
 import (
 	"encoding/xml"
 	"fmt"
+	"hash/fnv"
 	"math"
-	"strconv"
+	"math/rand/v2"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/hashi-yu/git-strata/internal/model"
+)
+
+const (
+	viewWidth = 830.0
+	monoFont  = "ui-monospace,SFMono-Regular,Menlo,Consolas,monospace"
+	sansFont  = "system-ui,-apple-system,Segoe UI,sans-serif"
 )
 
 func escape(s string) string {
@@ -17,224 +26,343 @@ func escape(s string) string {
 	return b.String()
 }
 
-func number(n int) string {
-	switch {
-	case n >= 1000000:
-		return fmt.Sprintf("%.2fM", float64(n)/1e6)
-	case n >= 10000:
-		return fmt.Sprintf("%.1fk", float64(n)/1e3)
-	case n >= 1000:
-		return fmt.Sprintf("%d,%03d", n/1000, n%1000)
-	default:
-		return strconv.Itoa(n)
-	}
-}
-
+// shorten keeps at most limit runes.
 func shorten(s string, limit int) string {
-	for i, r := range s {
-		limit--
-		if r > 255 {
-			limit--
-		}
-		if limit < 0 {
-			return s[:i] + "…"
-		}
+	if utf8.RuneCountInString(s) <= limit {
+		return s
 	}
-	return s
+	return string([]rune(s)[:max(1, limit-1)]) + "…"
 }
 
-func (t theme) header(p model.ChartPlan, w int) string {
-	a := p.Telemetry
-	if p.Diorama == model.DioramaMinimal {
-		return fmt.Sprintf(`<rect x="%d" y="20" width="148" height="24" rx="12" fill="%s" stroke="%s"/><text x="%d" y="36" text-anchor="middle" font-size="10" fill="%s">git-strata · %s</text>`, w-174, t.panelBg, t.border, w-100, t.accent, escape(a.HeadSHA))
+func hash(parts ...string) uint64 {
+	h := fnv.New64a()
+	for _, p := range parts {
+		h.Write([]byte(p))
+		h.Write([]byte{0})
 	}
-	return fmt.Sprintf(`<g transform="translate(%d 15) rotate(-1.5 101 21)" text-anchor="middle">
-<rect width="202" height="42" rx="6" fill="%s" stroke="%s" stroke-width="1.5" stroke-dasharray="4 2"/>
-<text x="101" y="18" font-size="10.5" font-weight="800" letter-spacing=".06em" fill="%s">%s</text>
-<text x="101" y="33" font-size="8.6" fill="%s">%s commits/%dd · %s</text></g>`, w-228, t.panelBg, t.accent, t.accent, p.Classification, t.muted, number(a.RecentCommits), p.WindowDays, escape(a.HeadSHA))
+	return h.Sum64()
 }
 
-// scope prefixes ids so different charts can share one HTML page.
-func scope(p model.ChartPlan) string {
-	return fmt.Sprintf("gs-%s-%s-%s-", p.Theme, string(p.Scale)[:4], string(p.Diorama)[:1])
-}
-
-// newScene lays out the Strata, lets Landmarks deform them, then draws the
-// Landmarks against the deformed ground.
-func newScene(p model.ChartPlan, plot box, relief float64) *scene {
-	n := len(p.Columns)
-	ground := &section{left: plot.x0, top: plot.y0, right: plot.x1, bottom: plot.y1, step: (plot.x1 - plot.x0) / float64(max(1, n))}
-	ground.knots = make([]float64, n+2)
-	ground.rest = make([][]float64, len(p.Buckets)+1)
-	for k := range ground.rest {
-		ground.rest[k] = make([]float64, n+2)
+// Render returns a self-contained SVG. Width scales the 830-unit view box.
+func Render(p model.ChartPlan) string {
+	seed := hash(p.RepoName)
+	s := &scene{
+		p: p, t: themes[p.Theme], m: themes[p.Theme].moods[p.Biome], seed: seed,
+		rng: rand.New(rand.NewPCG(seed, 1)),
+		// The scope keeps ids apart when several charts share one HTML page.
+		id: fmt.Sprintf("gs-%s-%s-%04x-", p.Theme, p.Diorama[:1], hash(p.RepoName, p.Title, p.Telemetry.HeadSHA, p.Telemetry.AsOfDate.String())&0xffff),
 	}
-	peak := 1
-	for _, c := range p.Columns {
-		peak = max(peak, c.TotalLines)
-	}
-	for i, c := range p.Columns {
-		x := float64(i)
-		wave := math.Sin(x*1.25+.5)*.038 + math.Cos(x*.72)*.024
-		fraction := .90 + wave
-		if p.Scale == model.ScaleElevation {
-			fraction = min(.98, .24+.70*math.Sqrt(float64(c.TotalLines)/float64(peak))+.75*wave)
-		}
-		ground.knots[i+1] = ground.left + (x+.5)*ground.step
-		lines := 0
-		for k, v := range c.Values {
-			lines += v
-			ground.rest[k+1][i+1] = fraction * relief * float64(lines) / float64(c.TotalLines)
+	s.layout()
+	s.write(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %.0f %.0f" width="%d" height="%.0f" role="img" aria-label="%s — Code Strata" font-family="%s">`,
+		viewWidth, s.end, p.Width, math.Round(s.end*float64(p.Width)/viewWidth), escape(p.Title), monoFont)
+	s.write(`<defs>%s%s%s%s</defs>`, s.backdropDefs(), s.beddingDefs(), s.coverDefs(), s.focalDefs())
+	s.write(`<rect x=".5" y=".5" width="%.0f" height="%.0f" rx="10" fill="%s" stroke="%s"/>`, viewWidth-1, s.end-1, s.t.bg, s.t.border)
+	s.backdrop()
+	s.plant()
+	s.groundcover()
+	for _, l := range p.Find(model.LandmarkVolcano) {
+		if l.Row > 0 {
+			x, z := s.vent(l)
+			s.plume(s.at(x, z, s.height(x, z)+coneHeight, s.drop[l.Column]), .85)
 		}
 	}
-	ground.knots[0], ground.knots[n+1] = ground.left, ground.right
-	for _, row := range ground.rest {
-		row[0], row[n+1] = row[1], row[n]
-	}
-	t := themes[p.Theme]
-	s := &scene{section: ground, theme: t, ink: t.tones(), cal: active, id: scope(p)}
-	s.deform(p)
-	for _, l := range p.Landmarks {
-		s.landmark(l, p)
-	}
-	return s
+	s.terrain()
+	s.underside()
+	s.walls()
+	s.dress()
+
+	s.stratumLabels()
+	s.moduleLabels()
+	s.peakLabels()
+	s.ruler()
+	s.header()
+	s.ageBar()
+	s.notes()
+	s.write(`</svg>`)
+	return s.out.String()
 }
 
-// labelSpot finds the thickest place on a Stratum where text fits without
-// touching a Landmark, trying Column centers before their flanks.
-func (s *scene) labelSpot(k int, text string) (x, y, best float64) {
-	half := float64(utf8.RuneCountInString(text))*3 + 4
-	for _, center := range s.knots[1 : len(s.knots)-1] {
-		for _, dx := range [...]float64{0, .24, -.24, .34, -.34} {
-			cx := center + dx*s.step
-			if cx-half < s.left || cx+half > s.right {
+func (s *scene) beddingDefs() string {
+	var b strings.Builder
+	for e, share := range s.p.EraShares {
+		if share.Lines > 0 {
+			fmt.Fprintf(&b, `<pattern id="%sera%d" width="26" height="14" patternUnits="userSpaceOnUse"><g fill="none" stroke="#000" stroke-width=".8">%s</g></pattern>`, s.id, e, bedding[e])
+		}
+	}
+	if s.p.Ribbons != model.RibbonNone {
+		fmt.Fprintf(&b, `<pattern id="%sgrain" width="17" height="9" patternUnits="userSpaceOnUse"><g stroke-linecap="round" stroke-width="1.1"><path stroke="#3A2A10" stroke-opacity=".36" d="M2 2h.1M7 5h.1M12 1.5h.1M15 6.5h.1M4 8h.1"/><path stroke="#fff" stroke-opacity=".55" d="M4.5 3.5h.1M10 7.5h.1M14 3.5h.1M.8 6h.1"/></g></pattern>`, s.id)
+	}
+	return b.String()
+}
+
+// halo keeps text readable on top of scenery.
+func (s *scene) halo() string {
+	return fmt.Sprintf(`stroke="%s" stroke-width="3" stroke-linejoin="round" paint-order="stroke"`, s.t.bg)
+}
+
+// stratumLabels writes era and Ribbon names where their bands are thick enough.
+func (s *scene) stratumLabels() {
+	type box struct{ x0, x1, y0, y1 float64 }
+	var placed []box
+	// place finds the thickest free stretch of bands first..last for text.
+	place := func(first, last int, text string, height, unit, pad float64, steps int) (x, y float64, ok bool) {
+		half, best := float64(utf8.RuneCountInString(text))*unit/2+pad, height
+		for i := range steps * len(s.drop) {
+			cx := (float64(i) + .5) * s.cellW / float64(steps)
+			a, b := cx-half, cx+half
+			if a < 2 || b > s.length-2 || s.drop[s.column(a)] != s.drop[s.column(b)] {
 				continue
 			}
-			top, floor := s.top, s.bottom
-			for _, at := range [...]float64{-1, -.5, 0, .5, 1} {
-				top = max(top, s.at(k+1, cx+at*half))
-				floor = min(floor, s.at(k, cx+at*half))
+			taken := false
+			for _, r := range s.blocked {
+				taken = taken || a < r.to && b > r.from
 			}
-			mid := (top + floor) / 2
-			room := (floor - top) * (1 - math.Abs(dx)/2)
-			if floor-top >= 17 && room > best && s.clear(cx-half, mid-7, cx+half, mid+7) {
-				best, x, y = room, cx, mid+3.5
+			low, high := 0.0, math.Inf(1)
+			for _, at := range []float64{a, cx, b} {
+				low, high = max(low, s.horizon(first, at, 0)), min(high, s.horizon(last+1, at, 0))
+			}
+			low, high = low-s.drop[s.column(cx)], high-s.drop[s.column(cx)]
+			for _, p := range placed {
+				taken = taken || a < p.x1 && b > p.x0 && low < p.y1 && high > p.y0
+			}
+			if !taken && high-low >= best {
+				best, x, y, ok = high-low, cx, (high+low)/2, true
+			}
+		}
+		if ok {
+			placed = append(placed, box{x - half, x + half, y - 5, y + 5})
+		}
+		return x, y, ok
+	}
+	s.write(`<g transform="%s" font-size="8" font-weight="700" text-anchor="middle" letter-spacing=".2">`, s.frontPlane())
+	ink := func(color string) string {
+		if luminance(color) > .2 {
+			return "#17130f"
+		}
+		return "#fff"
+	}
+	for first := 0; first < len(s.colors); first += s.p.Strata[first].Of {
+		band := s.p.Strata[first]
+		era := s.p.EraShares[band.Era]
+		name := strings.ToUpper(era.Name)
+		for _, text := range []string{name + " " + era.Range, name, era.Range} {
+			if x, y, ok := place(first, first+band.Of-1, text, 11, 5, 3, 3); ok {
+				s.write(`<text x="%.1f" y="%.1f" fill="%s">%s</text>`, x, 3-y, ink(s.t.bands[band.Era]), escape(text))
+				break
 			}
 		}
 	}
-	return
+	for k := len(s.colors) - 1; k >= 0; k-- {
+		if !s.p.Strata[k].Ribbon {
+			continue
+		}
+		if x, y, ok := place(k, k, s.p.Strata[k].Label, 8.6, 4.9, 3, 6); ok {
+			s.write(`<text x="%.1f" y="%.1f" font-weight="600" fill="%s">%s</text>`, x, 2.8-y, ink(s.colors[k]), escape(s.p.Strata[k].Label))
+		}
+	}
+	s.write(`</g>`)
 }
 
-func Render(p model.ChartPlan) string {
-	t := themes[p.Theme]
-	play := p.Diorama == model.DioramaPlayful
-	w := max(p.Width, 960)
-	left, radius := 64, 6
-	if p.Theme == model.ThemeAtlas {
-		left, radius = 84, 0
+func (s *scene) moduleLabels() {
+	limit := min(34, int(2*(s.cellW*xx-24.5)/5.75))
+	var ticks, text strings.Builder
+	for i, c := range s.p.Columns {
+		p := s.at(s.center(i), 0, -plinthHeight, s.drop[i])
+		name := c.Name
+		if cut := strings.LastIndexByte(name, '/'); cut > 0 && utf8.RuneCountInString(name) > limit {
+			name = "…" + name[cut:]
+		}
+		fmt.Fprintf(&ticks, "M%.1f %.1fv7", p.x, p.y+1)
+		fmt.Fprintf(&text, `<text x="%.1f" y="%.1f"><title>%s · %d lines · %d commits, %d fixes in 30d</title>%s</text><text x="%.1f" y="%.1f" font-size="8.5" font-weight="400" fill="%s">%s ln</text>`,
+			p.x, p.y+17, escape(c.Name), c.Lines, c.Commits30d, c.Fixes30d, escape(shorten(name, limit)), p.x, p.y+27, s.t.muted, model.Abbrev(c.Lines))
 	}
-	height, headroom := 310, 16
-	if play {
-		height, headroom = 344, 62
+	s.write(`<path stroke="%s" d="%s"/><g font-size="9.5" font-weight="600" text-anchor="middle" fill="%s" %s>%s</g>`, s.t.muted, ticks.String(), s.t.text, s.halo(), text.String())
+
+	// The side wall names the sub-Modules of the last Column.
+	ticks.Reset()
+	text.Reset()
+	rows := s.p.Grid[len(s.p.Grid)-1]
+	for unit, name := range s.p.RightDepthLabels {
+		first, n := 0, 0
+		for z, c := range rows {
+			if c.Unit == unit {
+				if n++; n == 1 {
+					first = z
+				}
+			}
+		}
+		p := s.at(s.length, (float64(first)+float64(n)/2)*s.cellD, -plinthHeight, s.drop[len(s.drop)-1])
+		fmt.Fprintf(&ticks, "M%.1f %.1fl5 3", p.x+1, p.y+1)
+		fmt.Fprintf(&text, `<text x="%.1f" y="%.1f">%s</text>`, p.x+8, p.y+9, escape(shorten(name[strings.LastIndexByte(name, '/')+1:], int((812-p.x-9)/5))))
 	}
-	bottom := 84 + height
-	pw := w - left - 26
-	perRow := min(5, max(1, len(p.Buckets)))
-	for _, bucket := range p.Buckets {
-		if len(bucket.Label) > 12 {
-			perRow = min(perRow, 4)
+	s.write(`<path stroke="%s" d="%s"/><g font-size="8.3" fill="%s" %s>%s</g>`, s.t.muted, ticks.String(), s.t.muted, s.halo(), text.String())
+}
+
+func (s *scene) peakLabels() {
+	type label struct{ x, width, y float64 }
+	var done []label
+	var ticks, text strings.Builder
+	for _, l := range s.p.PeakLabels {
+		unit := s.p.Grid[l.Column][l.Row].Unit
+		first, n := l.Row, 0
+		for z, c := range s.p.Grid[l.Column] {
+			if c.Unit == unit {
+				first = min(first, z)
+				n++
+			}
+		}
+		p := s.surfacePoint(s.center(l.Column), (float64(first)+float64(n)/2)*s.cellD)
+		lift := 20.0
+		for _, m := range s.p.Landmarks {
+			if m.Column != l.Column {
+				continue
+			}
+			switch m.Kind {
+			case model.LandmarkVolcano:
+				if m.Row == l.Row {
+					x, z := s.vent(m)
+					p = s.surfacePoint(x, z)
+					p.y -= coneHeight
+				}
+			case model.LandmarkSurveyFlag:
+				if m.Row == l.Row {
+					p, lift = s.surfacePoint(s.flagSite(m)), 44
+				}
+			case model.LandmarkGeyser:
+				if l.Row < 2 { // above the steam
+					lift = 104
+				}
+			}
+		}
+		content := fmt.Sprintf("%s %s", shorten(l.Text, 26), model.Abbrev(l.Lines))
+		w := float64(utf8.RuneCountInString(content))*5 + 8
+		x, y := min(808-w/2, max(22+w/2, p.x)), p.y-lift
+		for moved := true; moved; {
+			moved = false
+			for _, d := range done {
+				if math.Abs(x-d.x) < (w+d.width)/2+4 && math.Abs(y-d.y) < 13 {
+					y = d.y - 13
+					moved = true
+				}
+			}
+		}
+		y = max(s.top+12, y)
+		done = append(done, label{x, w, y})
+		fmt.Fprintf(&ticks, "M%.0f %.0fV%.0f", p.x, p.y-1, y+4)
+		fmt.Fprintf(&text, `<text x="%.0f" y="%.0f">%s</text>`, x, y, escape(content))
+	}
+	if len(done) > 0 {
+		s.write(`<path stroke="%s" stroke-opacity=".65" d="%s"/><g font-size="8.3" font-weight="600" text-anchor="middle" fill="%s" %s>%s</g>`, s.t.text, ticks.String(), s.t.text, s.halo(), text.String())
+	}
+}
+
+// ruler compares the summit with other repositories.
+func (s *scene) ruler() {
+	x, top := s.ox-12, 1000
+	names := []string{"1k", "10k", "100k", "1M", "10M"}
+	marks := 1
+	for marks < len(names) && top < s.p.TotalLines {
+		top *= 10
+		marks++
+	}
+	ticks := fmt.Sprintf("M%.1f %.1fV%.1f", x, s.oy, s.oy-ceiling(top)-4)
+	var text strings.Builder
+	for i, lines := 0, 1000; i < marks; i, lines = i+1, lines*10 {
+		h := ceiling(lines)
+		if math.Abs(h-s.summit) > 9 {
+			ticks += fmt.Sprintf("M%.1f %.1fh4", x-4, s.oy-h)
+			fmt.Fprintf(&text, `<text x="%.1f" y="%.1f">%s</text>`, x-6, s.oy-h+3, names[i])
 		}
 	}
-	h := bottom + 70 + 30*((len(p.Buckets)+perRow-1)/perRow)
-	var b strings.Builder
-	write := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
-	label := func(x, y, size float64, anchor, color, text string) {
-		write(`<text x="%.1f" y="%.1f" text-anchor="%s" font-size="%g" fill="%s">%s</text>`, x, y, anchor, size, color, escape(text))
+	s.write(`<path stroke="%s" fill="none" d="%s"/><g font-size="8" text-anchor="end" fill="%s" %s>%s<text x="%.1f" y="%.1f" font-weight="700" fill="%s">%s</text></g><path fill="%s" d="M%.1f %.1fl6 3-6 3z"/>`,
+		s.t.muted, ticks, s.t.text, s.halo(), text.String(), x-6, s.oy-s.summit+3, s.m.accent, model.Abbrev(s.p.TotalLines), s.m.accent, x-5, s.oy-s.summit-3)
+}
+
+func (s *scene) header() {
+	t, room := s.p.Telemetry, 72
+	if s.p.Diorama == model.DioramaPlayful {
+		room = 52
+		s.write(`<g transform="rotate(-1.5 716 32)" text-anchor="middle" fill="%s"><rect x="620" y="13" width="192" height="36" rx="4" fill="%s" stroke="%s" stroke-dasharray="4 2"/><text x="716" y="29" font-size="12" font-weight="700" letter-spacing="1">%s</text><text x="716" y="42" font-size="8.8">%s</text></g>`,
+			s.m.accent, s.t.panel, s.m.accent, s.p.Biome, escape(s.p.BiomeReason))
 	}
-	title := p.Title + " — Code Strata"
-	write(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%.0f" role="img" aria-label="%s" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">`, w, h, p.Width, float64(h)*float64(p.Width)/float64(w), escape(title))
-	id := scope(p)
-	b.WriteString(t.defs(id))
-	if play {
-		b.WriteString(t.volcanoDefs(id))
+	const suffix = " — Code Strata"
+	s.write(`<text x="24" y="31" font-family="%s" font-size="19" font-weight="700" fill="%s">%s%s</text>`, sansFont, s.t.text, escape(shorten(s.p.Title, room-len(suffix))), suffix)
+	size := fmt.Sprintf("%s surviving lines · %s files", model.Abbrev(s.p.TotalLines), model.Abbrev(t.EligibleFiles))
+	if t.ScannedFiles < t.EligibleFiles {
+		size = fmt.Sprintf("~%s lines · %s/%s files sampled", model.Abbrev(s.p.TotalLines), model.Abbrev(t.ScannedFiles), model.Abbrev(t.EligibleFiles))
 	}
-	write(`<rect width="%d" height="%d" rx="12" fill="%s" stroke="%s"/><text x="%d" y="34" font-family="system-ui,sans-serif" font-size="20" font-weight="750" fill="%s">%s</text>`, w, h, t.bg, t.border, left, t.text, escape(shorten(p.Title, (w-left-410)/14)+" — Code Strata"))
-	a := p.Telemetry
-	summary := fmt.Sprintf("%s surviving lines across %s files", number(p.TotalLines), number(a.ScannedFiles))
-	if a.ScannedFiles < a.EligibleFiles {
-		summary = fmt.Sprintf("~%s est. lines (%s/%s files sampled)", number(p.TotalLines), number(a.ScannedFiles), number(a.EligibleFiles))
-	}
-	label(float64(left), 54, 11, "start", t.muted, fmt.Sprintf("%s · %s commits · %s → %s", summary, number(a.CommitCount), p.Earliest.Format("2006-01-02"), p.Latest.Format("2006-01-02")))
-	b.WriteString(t.header(p, w))
-	plot := fmt.Sprintf(`<rect x="%d" y="84" width="%d" height="%d" rx="%d"`, left, pw, height, radius)
-	write(`<clipPath id="%splot">%s/></clipPath>%s fill="url(#%ssky)"/><g clip-path="url(#%splot)">`, id, plot, plot, id, id)
-	s := newScene(p, box{float64(left), 84, float64(w - 26), float64(bottom)}, float64(height-headroom))
-	b.WriteString(s.layers[sky].String())
-	// Youngest first: each Stratum fills down to the floor and the next older
-	// one covers it, so shared bedding planes leave no seams.
-	for k := len(p.Buckets) - 1; k >= 0; k-- {
-		texture := "sandstone"
-		if k == 0 {
-			texture = "bedrock"
-		} else if k%3 == 1 {
-			texture = "shale"
+	s.write(`<text x="24" y="48" font-size="9.6" fill="%s">%s · %s commits · %s → %s · as of %s</text>`, s.t.muted, size, model.Abbrev(t.CommitCount),
+		t.FirstDate.Format("2006-01"), t.HeadDate.Format("2006-01"), t.AsOfDate.Format("2006-01-02"))
+}
+
+// ageBar is the fixed six-era scale. Absent eras stay visible but faint.
+func (s *scene) ageBar() {
+	const left, slot = 16.0, 133.0
+	y := s.legend + 8
+	s.write(`<g font-size="9" fill="%s">`, s.t.text)
+	for i, e := range s.p.EraShares {
+		x, color := left+float64(i)*slot, s.t.bands[e.Era]
+		share, bar, ink := "none", fmt.Sprintf(` fill-opacity=".2" stroke="%s" stroke-opacity=".55" stroke-dasharray="3 2"`, color), fmt.Sprintf(` fill="%s" fill-opacity=".8"`, s.t.muted)
+		if e.Lines > 0 {
+			share, bar, ink = fmt.Sprintf("%.1f%%", e.Share*100), "", ""
+			if e.Share < .001 {
+				share = "<0.1%"
+			}
 		}
-		color, _ := t.colors(k, len(p.Buckets))
-		path := fmt.Sprintf("M%.1f %.1fL%sH%.1fV%.1fH%.1fZ", s.left-4, s.at(k+1, s.left), s.trace(k + 1)[1:], s.right+4, s.bottom+4, s.left-4)
-		write(`<g class="stratum-band" data-lines="%d"><path d="%s" fill="%s" stroke="%s" stroke-opacity="%g"/><path d="%s" fill="url(#%s%s)"/></g>`, p.Buckets[k].Lines, path, color, t.contour, t.contourOpacity, path, id, texture)
-	}
-	for _, x := range s.knots[1 : len(s.knots)-1] {
-		if s.clear(x-1, s.bottom-8, x+1, s.bottom) {
-			write(`<path d="M%.1f %.1fV%d" stroke="%s" opacity=".15" stroke-dasharray="3 4"/>`, x, s.ground(x), bottom, t.contour)
+		s.write(`<rect x="%.1f" y="%.1f" width="%.1f" height="10" rx="1.5" fill="%s"%s/><text x="%.1f" y="%.1f" font-weight="600"%s>%s</text><text x="%.1f" y="%.1f" fill="%s" font-size="8.5">%s</text>`,
+			x, y, slot-3, color, bar, x, y+21, ink, e.Name, x, y+31, s.t.muted, escape(e.Range+" · "+share))
+		for k, b := range s.p.Strata {
+			if b.Era != e.Era || !b.Ribbon {
+				continue
+			}
+			w := (slot - 3) / float64(b.Of)
+			at := x + float64(b.Index)*w
+			s.write(`<rect x="%.1f" y="%.1f" width="%.1f" height="10" fill="%s" stroke="%s" stroke-width=".6"/>`, at, y, w, s.colors[k], s.t.bg)
+			if float64(utf8.RuneCountInString(b.Label))*4.9 <= w {
+				s.write(`<text x="%.1f" y="%.1f" text-anchor="middle" font-size="8">%s</text>`, at+w/2, y+42, escape(b.Label))
+			}
 		}
 	}
-	for _, l := range []layer{edifice, underground, surface} {
-		b.WriteString(s.layers[l].String())
+	s.write(`</g>`)
+}
+
+// notes explains only what this chart shows.
+func (s *scene) notes() {
+	var lines, extra []string
+	if s.p.Ribbons != model.RibbonNone {
+		lines = append(lines, "Ribbons = "+string(s.p.Ribbons))
 	}
-	write(`<path class="groundline" d="%s" fill="none" stroke="%s" stroke-width="%g" opacity=".92" stroke-linejoin="round"/>`, s.trace(len(p.Buckets)), t.groundline, t.groundWidth)
-	b.WriteString(s.layers[crater].String())
-	var legend strings.Builder
-	for k, bucket := range p.Buckets {
-		tag, text := "", bucket.Label
-		if k == 0 {
-			tag, text = " · bedrock", "BEDROCK · "+text
-		} else if k == len(p.Buckets)-1 {
-			tag = " · surface"
+	capped, depth := false, "Depth = sub-modules, smallest in front"
+	for _, rows := range s.p.Grid {
+		for _, c := range rows {
+			capped = capped || c.Merged > 0
+			if !c.Idle {
+				depth = "Depth = sub-modules, busiest in front"
+			}
 		}
-		color, ink := t.colors(k, len(p.Buckets))
-		x, y, room := s.labelSpot(k, text)
-		if cx, cy, better := s.labelSpot(k, strings.Split(text, " · ")[0]); better > 1.5*room {
-			text, x, y, room = strings.Split(text, " · ")[0], cx, cy, better
+	}
+	if capped {
+		lines = append(lines, "Height = √lines (+n more: capped); summit = total lines")
+	} else {
+		lines = append(lines, "Height = √lines; summit = total lines")
+	}
+	lines = append(lines, depth)
+	if s.p.Biome == model.BiomeTemperate && len(s.p.Find(model.LandmarkForest)) > 0 {
+		extra = append(extra, "Trees = commits, 12mo")
+	}
+	seen := map[model.LandmarkKind]bool{}
+	for _, l := range s.p.Landmarks {
+		if text := captions[l.Kind]; text != "" && !seen[l.Kind] {
+			seen[l.Kind] = true
+			extra = append(extra, text)
 		}
-		if room > 0 {
-			label(x, y, 10, "middle", ink, text)
-		}
-		lx, ly := left+(k%perRow)*pw/perRow, bottom+58+(k/perRow)*30
-		fmt.Fprintf(&legend, `<rect x="%d" y="%d" width="12" height="12" rx="2" fill="%s"/><text x="%d" y="%d" font-size="10.5" font-weight="600" fill="%s">%s</text><text x="%d" y="%d" font-size="9" fill="%s">%s (%.1f%%)</text>`, lx, ly, color, lx+17, ly+10, t.text, escape(bucket.Label+tag), lx+17, ly+21, t.muted, number(bucket.Lines), 100*float64(bucket.Lines)/float64(p.TotalLines))
 	}
-	if play {
-		write(`<g transform="translate(%d 94)"><rect width="354" height="22" rx="11" fill="%s" fill-opacity=".82" stroke="%s"/><text x="177" y="14.5" text-anchor="middle" font-size="9" fill="%s">Volcano = %dd churn · Fault = high fix%% · Fossils = oldest</text></g>`, w-390, t.bg, t.border, t.muted, p.WindowDays)
+	for i := 0; i < len(extra); i += 2 {
+		lines = append(lines, strings.Join(extra[i:min(len(extra), i+2)], " · "))
 	}
-	write(`</g>%s fill="none" stroke="%s"/>`, plot, t.border)
-	for i, c := range p.Columns {
-		x := s.knots[i+1]
-		write(`<g data-col="%s"><title>%s · %d lines · %d commits · %d fixes</title>`, escape(c.Name), escape(c.Name), c.TotalLines, c.RecentCommits, c.RecentFixes)
-		label(x, float64(bottom+18), 11, "middle", t.text, shorten(c.Name, int(s.step/7)))
-		label(x, float64(bottom+33), 9.5, "middle", t.muted, number(c.TotalLines)+" ln")
-		b.WriteString("</g>")
+	s.write(`<g font-size="8.3" fill="%s" %s>`, s.t.muted, s.halo())
+	for i, l := range lines {
+		s.write(`<text x="22" y="%.1f">%s</text>`, s.legend-6-11.5*float64(len(lines)-1-i), l)
 	}
-	axis := float64(left - 16)
-	write(`<path d="M%d %d V%d M%d %d H%d" stroke="%s"/>`, left-10, 84+headroom, bottom-4, left, bottom+50, w-26, t.border)
-	label(axis, float64(90+headroom), 9.5, "end", t.muted, "NEW")
-	label(axis, float64(102+headroom), 8.5, "end", t.muted, p.Latest.Format("2006-01"))
-	label(axis, float64(bottom-14), 9.5, "end", t.accent, "OLD")
-	label(axis, float64(bottom-2), 8.5, "end", t.muted, p.Earliest.Format("2006-01"))
-	scale := "√LOC"
-	if p.Scale == model.ScaleStratigraphic {
-		scale = "100%"
-	}
-	label(axis, float64(84+headroom+bottom)/2, 8.5, "end", t.muted, scale)
-	b.WriteString(legend.String())
-	b.WriteString("</svg>")
-	return b.String()
+	s.write(`</g>`)
 }
